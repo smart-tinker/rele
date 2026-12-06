@@ -10,7 +10,7 @@ tqdm==4.70.1
 # Resolve the tested CPU environment consistently on Python 3.12/3.13.
 anyio==4.15.1
 click==8.5.0
-filelock==4.2.2
+filelock==4.3.0
 flatbuffers==25.12.19
 fsspec==2026.9.0
 h11==0.16.0
