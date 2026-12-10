@@ -115,6 +115,43 @@ describe('Windows direct shared Codex', () => {
     } finally { output.mockRestore(); }
   });
 
+  it('reports a bounded owner-status command failure without subprocess output', async () => {
+    const f = await windowsFixture(), privateMarker = 'private-owner-status-output';
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    f.run.mockImplementation(async () => ({ code: 1, stdout: privateMarker }));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-owner-status', outcome: 'command-failed' },
+      ]);
+      expect(JSON.stringify(rows)).not.toContain(privateMarker);
+    } finally { output.mockRestore(); }
+  });
+
+  it('separates a valid owner status from a missing listener outcome', async () => {
+    const f = await windowsFixture();
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    await new Promise<void>(resolve => f.server.close(() => resolve()));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, { ...f.options, timeoutMs: 40 }, f.installationDirectory))
+        .rejects.toMatchObject({ code: 'shared-daemon-unavailable' });
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-owner-status', outcome: 'not-running' },
+        { kind: 'windows-owner-readiness', outcome: 'listener-not-ready' },
+      ]);
+    } finally { output.mockRestore(); }
+  });
+
   it('emits only bounded Desktop candidate rows on a CI bootstrap failure', async () => {
     const f = await windowsFixture(), privateMarker = 'private-codex-ci-diagnostic';
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
