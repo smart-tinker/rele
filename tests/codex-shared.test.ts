@@ -115,12 +115,15 @@ describe('Windows direct shared Codex', () => {
     } finally { output.mockRestore(); }
   });
 
-  it('emits only bounded Desktop candidate rows on a CI bootstrap failure', async () => {
+  it('reports bounded Desktop discovery before exact-version filtering on a CI bootstrap failure', async () => {
     const f = await windowsFixture(), privateMarker = 'private-codex-ci-diagnostic';
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
     const executable = path.join(f.home, privateMarker, 'codex.exe');
     f.discover.mockResolvedValue({
-      installations: [{ executable, name: 'Desktop', source: 'desktop-install', version: '0.166.0-alpha.6', running: false }],
+      installations: [
+        { executable, name: 'Desktop', source: 'desktop-install', version: '0.174.0-alpha.17', running: false, processId: 12345 },
+        { executable: path.join(f.home, privateMarker + '-unversioned', 'codex.exe'), name: 'CLI', source: 'path', running: false },
+      ],
       issues: [{ code: 'cli-probe-failed', message: privateMarker, executable }],
     });
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -135,9 +138,15 @@ describe('Windows direct shared Codex', () => {
       const row = rows.find(value => value.probeDiagnostic?.kind === 'windows-desktop-candidates');
       expect(row).toEqual({ probeDiagnostic: {
         kind: 'windows-desktop-candidates',
-        candidates: [{ source: 'desktop-install', version: '0.166.0-alpha.6', result: 'candidate-resolution-failed' }],
+        candidates: [],
+        discovered: [
+          { source: 'desktop-install', version: '0.174.0-alpha.17', result: 'unsupported-version' },
+          { source: 'path', result: 'version-unconfirmed' },
+        ],
+        discoveryTruncated: false,
       } });
       expect(JSON.stringify(row)).not.toContain(privateMarker);
+      expect(JSON.stringify(row)).not.toContain('12345');
     } finally { diagnostic.mockRestore(); output.mockRestore(); }
   });
 
