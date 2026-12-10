@@ -27,7 +27,7 @@ import websockets
 from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
-VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2']
+VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17']
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which('node')
 DRIVER = REPO / 'scripts/probe-shared-codex.ts'
@@ -120,7 +120,22 @@ def safe_engine_driver_diagnostic(value):
             if isinstance(version, str) and len(version) <= 96 and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', version):
                 row['version'] = version
             candidates.append(row)
-        return {'kind': 'windows-desktop-candidates', 'candidates': candidates}
+        discovered = []
+        rows = value.get('discovered')
+        for candidate in rows[:8] if isinstance(rows, list) else []:
+            if not isinstance(candidate, dict) or candidate.get('source') not in (
+                'desktop-process', 'desktop-install', 'path', 'standard') or candidate.get('result') not in (
+                    'supported-version', 'unsupported-version', 'version-unconfirmed'):
+                continue
+            row = {'source': candidate['source'], 'result': candidate['result']}
+            version = candidate.get('version')
+            if isinstance(version, str) and len(version) <= 96 and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', version):
+                row['version'] = version
+            discovered.append(row)
+        return {
+            'kind': 'windows-desktop-candidates', 'candidates': candidates,
+            'discovered': discovered, 'discoveryTruncated': value.get('discoveryTruncated') is True,
+        }
     kind = value.get('kind')
     outcome = value.get('outcome')
     if kind == 'windows-owner-status' and outcome in ('command-failed',):

@@ -503,6 +503,16 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       reportWindowsSharedProbeStage(env, 'windows-desktop-selection');
       const candidates = discovery.installations.filter(item => item.version && SUPPORTED_CODEX_VERSIONS.includes(item.version))
         .sort((a, b) => compareCodexInstallations(a, b, 'win32'));
+      const discovered = discovery.installations.slice(0, 8).flatMap(item => {
+        if (!['desktop-process', 'desktop-install', 'path', 'standard'].includes(item.source)) return [];
+        const version = typeof item.version === 'string' && item.version.length <= 96
+          && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/u.test(item.version) ? item.version : undefined;
+        return [{
+          source: item.source, ...(version ? { version } : {}),
+          result: !version ? 'version-unconfirmed'
+            : SUPPORTED_CODEX_VERSIONS.includes(version) ? 'supported-version' : 'unsupported-version',
+        }];
+      });
       const candidateResults: { source: string; version: string; result: string }[] = [];
       const seen = new Set<string>();
       for (const candidate of candidates) {
@@ -526,6 +536,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
         if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') {
           process.stdout.write(JSON.stringify({ probeDiagnostic: {
             kind: 'windows-desktop-candidates', candidates: candidateResults.slice(0, 8),
+            discovered, discoveryTruncated: discovered.length < discovery.installations.length,
           } }) + '\n');
         }
         throw new SharedCodexError('Не найден проверенный установленный Codex Desktop.', 'shared-cli-unavailable');
