@@ -120,7 +120,22 @@ def safe_engine_driver_diagnostic(value):
             if isinstance(version, str) and len(version) <= 96 and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', version):
                 row['version'] = version
             candidates.append(row)
-        return {'kind': 'windows-desktop-candidates', 'candidates': candidates}
+        discovered = []
+        rows = value.get('discovered')
+        for candidate in rows[:8] if isinstance(rows, list) else []:
+            if not isinstance(candidate, dict) or candidate.get('source') not in (
+                'desktop-process', 'desktop-install', 'path', 'standard') or candidate.get('result') not in (
+                    'supported-version', 'unsupported-version', 'version-unconfirmed'):
+                continue
+            row = {'source': candidate['source'], 'result': candidate['result']}
+            version = candidate.get('version')
+            if isinstance(version, str) and len(version) <= 96 and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', version):
+                row['version'] = version
+            discovered.append(row)
+        return {
+            'kind': 'windows-desktop-candidates', 'candidates': candidates,
+            'discovered': discovered, 'discoveryTruncated': value.get('discoveryTruncated') is True,
+        }
     return None
 
 

@@ -7,6 +7,7 @@ function Get-SafeEngineDriverDiagnostics {
     $sources = @('desktop-process', 'desktop-install', 'path', 'standard')
     $results = @('native-entrypoint-rejected', 'candidate-resolution-failed', 'shared-cli-unavailable',
         'shared-cli-unverified', 'shared-desktop-package-invalid')
+    $discoveryResults = @('supported-version', 'unsupported-version', 'version-unconfirmed')
     $safe = [Collections.Generic.List[object]]::new()
     foreach ($diagnostic in @($Diagnostics | Select-Object -Last 4)) {
         if ($diagnostic.kind -eq 'codex-connect-error') {
@@ -24,7 +25,24 @@ function Get-SafeEngineDriverDiagnostics {
                 $row.result = [string]$candidate.result
                 $candidates.Add($row)
             }
-            $safe.Add([ordered]@{ kind = 'windows-desktop-candidates'; candidates = $candidates.ToArray() })
+            $discovered = [Collections.Generic.List[object]]::new()
+            foreach ($candidate in @($diagnostic.discovered | Select-Object -First 8)) {
+                if ($candidate.source -notin $sources -or $candidate.result -notin $discoveryResults) { continue }
+                $row = [ordered]@{ source = [string]$candidate.source }
+                if ($candidate.version -is [string] -and $candidate.version.Length -le 96 -and $candidate.version -match '^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?
+        }
+    }
+    return $safe.ToArray()
+}
+) { $row.version = [string]$candidate.version }
+                $row.result = [string]$candidate.result
+                $discovered.Add($row)
+            }
+            $truncated = $diagnostic.discoveryTruncated -is [bool] -and $diagnostic.discoveryTruncated
+            $safe.Add([ordered]@{
+                kind = 'windows-desktop-candidates'; candidates = $candidates.ToArray()
+                discovered = $discovered.ToArray(); discoveryTruncated = $truncated
+            })
         }
     }
     return $safe.ToArray()

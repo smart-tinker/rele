@@ -116,7 +116,7 @@ class CleanupDiagnostics(unittest.TestCase):
                 {'kind': 'codex-connect-error', 'errorClass': 'SharedCodexError', 'errorCode': 'shared-cli-unavailable'},
                 {'kind': 'windows-desktop-candidates', 'candidates': [
                     {'source': 'desktop-install', 'version': '0.166.0-alpha.6', 'result': 'candidate-resolution-failed'},
-                ]},
+                ], 'discovered': [], 'discoveryTruncated': False},
             ])
             serialized = json.dumps(report)
             for private in ('private failure', 'private-host', 'C:\\\\private', 'message', 'path', 'exception', 'stderrTail'):
