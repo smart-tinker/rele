@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -3895,10 +3895,22 @@ describe('Engine interactive Slack questions', () => {
     timeQuestionGenerationExpiry = true;
     const f = await questionFixture();
     const seedStarted = performance.now(); reportQuestionGenerationPhase('seed');
+    const seedDb = new DatabaseSync(f.path, { enableForeignKeyConstraints: true });
     try {
-      for (let i = 0; i < 1001; i++) f.store.addApproval({ requestId: f.request.id, turnId: 'turn-1', itemId: `history-${i}`,
-        rpcId: `history-${i}`, method: 'item/commandExecution/requestApproval', title: 'History', details: '', status: 'answered' });
-    } finally { reportQuestionGenerationPhase('seed', seedStarted); }
+      seedDb.exec('PRAGMA synchronous = FULL; BEGIN IMMEDIATE;');
+      const addApproval = seedDb.prepare(`INSERT INTO approvals (id,request_id,turn_id,item_id,rpc_id,method,title,details,questions,status,decision,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const createdAt = new Date().toISOString();
+      for (let i = 0; i < 1001; i++) addApproval.run(randomUUID(), f.request.id, 'turn-1', `history-${i}`, JSON.stringify(`history-${i}`),
+        'item/commandExecution/requestApproval', 'History', '', null, 'answered', null, createdAt, createdAt);
+      seedDb.exec('COMMIT');
+    } catch (error) {
+      try { seedDb.exec('ROLLBACK'); } catch { /* preserve the original seed error */ }
+      throw error;
+    } finally {
+      try { seedDb.close(); }
+      finally { reportQuestionGenerationPhase('seed', seedStarted); }
+    }
     const next = new FakeCodex(); next.pendingRequests.add(f.approval.rpcId!);
     next.locations.set(f.request.id, { state: 'running', turnId: 'turn-1' });
     const replaceStarted = performance.now(); reportQuestionGenerationPhase('replace+settle');
