@@ -12,6 +12,10 @@ const APPROVAL_ID = '53428f3d-4190-449d-8b2e-d1a0caafc07a';
 const channels: TelegramChannel[] = [];
 const directories: string[] = [];
 const stores: Store[] = [];
+let traceTelegramRegistration = false;
+function traceRegistrationPhase(phase: string): void {
+  if (traceTelegramRegistration) console.info(`[telegram-registration] ${phase}`);
+}
 type Call = { method: string; body: Record<string, unknown>; init?: RequestInit; url: string };
 type Handler = (call: Call) => Response | Promise<Response>;
 
@@ -84,10 +88,21 @@ function harness(options: { callbacks?: Partial<ChannelCallbacks>; knownEndpoint
 }
 
 afterEach(async () => {
-  await Promise.all(channels.splice(0).map((channel) => channel.stop()));
-  for (const store of stores.splice(0)) store.close();
-  vi.useRealTimers();
-  for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
+  try {
+    traceRegistrationPhase('cleanup:channels:start');
+    await Promise.all(channels.splice(0).map((channel) => channel.stop()));
+    traceRegistrationPhase('cleanup:channels:done');
+    traceRegistrationPhase('cleanup:stores:start');
+    for (const store of stores.splice(0)) store.close();
+    traceRegistrationPhase('cleanup:stores:done');
+    vi.useRealTimers();
+    traceRegistrationPhase('cleanup:timers:done');
+    traceRegistrationPhase('cleanup:directories:start');
+    for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
+    traceRegistrationPhase('cleanup:directories:done');
+  } finally {
+    traceTelegramRegistration = false;
+  }
 });
 
 describe('Telegram connection and incoming events', () => {
@@ -491,6 +506,8 @@ describe('Telegram chat discovery', () => {
   });
 
   it.each(['/rele_register', '/rele_register@RELE_TEST_BOT'])('registers names and people with %s without executing Codex in an existing binding and retains metadata after restart', async (command) => {
+    traceTelegramRegistration = command === '/rele_register@RELE_TEST_BOT';
+    traceRegistrationPhase('body:start');
     const directory = mkdtempSync(join(tmpdir(), 'rele-telegram-catalog-'));
     directories.push(directory);
     const file = join(directory, 'rele.sqlite');
@@ -504,14 +521,18 @@ describe('Telegram chat discovery', () => {
       bindings: [{ platform: 'telegram', endpointId: known.id, allowedSenderIds: ['123'] }] });
     const message = vi.fn<ChannelCallbacks['message']>(async inbound => { store.ingest(inbound); });
     const h = harness({ knownEndpoints: store.listEndpoints(), callbacks: { endpoint: endpoint => store.upsertEndpoint(endpoint), message } });
+    traceRegistrationPhase('initial-channel:start');
     await h.channel.start();
+    traceRegistrationPhase('initial-channel:ready');
     h.push([
       { update_id: 1, message: telegramMessage({ text: `${command} Release planning` }) },
       { update_id: 2, message: telegramMessage({ text: '/rele_register@some_other_bot Must not rename' }) },
       { update_id: 3, message: privateMessage({ text: '/rele_register' }) },
       { update_id: 4, message: telegramMessage({ message_thread_id: undefined, is_topic_message: undefined, chat: { id: -100456, type: 'group', title: 'Operations' }, text: '/rele_register' }) },
     ]);
+    traceRegistrationPhase('offset-5:wait');
     await vi.waitFor(() => expect(h.offset).toBe(5));
+    traceRegistrationPhase('offset-5:observed');
     expect(store.listRequests()).toEqual([]);
     expect(message).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '/rele_register@some_other_bot Must not rename', contextOnly: true }));
     expect(store.getEndpoint(known.id)).toMatchObject({ title: 'Infrastructure / Release planning', chatTitle: 'Infrastructure', topicTitle: 'Release planning', isForum: true, available: true });
@@ -519,24 +540,38 @@ describe('Telegram chat discovery', () => {
     expect(store.getEndpoint(endpointId('telegram', '999', '-100456', ''))).toMatchObject({ title: 'Operations', isForum: false });
     expect(h.calls.filter(call => call.method === 'sendMessage')).toHaveLength(3);
     expect(h.calls.find(call => call.method === 'sendMessage')?.body).toMatchObject({ chat_id: '-100123', message_thread_id: 17 });
+    traceRegistrationPhase('registration:assertions-complete');
     h.push([{ update_id: 5, message: telegramMessage({ text: 'Now run the actual task', reply_to_message: { message_id: 17, forum_topic_created: { name: 'Old topic' } } }) }]);
+    traceRegistrationPhase('offset-6:wait');
     await vi.waitFor(() => expect(h.offset).toBe(6));
+    traceRegistrationPhase('offset-6:observed');
     expect(store.listRequests()).toHaveLength(1);
+    traceRegistrationPhase('initial-channel:stop');
     await h.channel.stop();
+    traceRegistrationPhase('initial-channel:stopped');
+    traceRegistrationPhase('store:close-for-reopen');
     stores.splice(stores.indexOf(store), 1);
     store.close();
+    traceRegistrationPhase('store:closed');
     const reopened = new Store(file);
+    traceRegistrationPhase('store:reopened');
     stores.push(reopened);
     const restarted = harness({ knownEndpoints: reopened.listEndpoints(), callbacks: { endpoint: endpoint => reopened.upsertEndpoint(endpoint) } });
+    traceRegistrationPhase('restarted-channel:start');
     await restarted.channel.start();
+    traceRegistrationPhase('restarted-channel:ready');
     restarted.push([{ update_id: 6, message: telegramMessage({ chat: { id: -100123, type: 'supergroup', title: 'Renamed workspace' }, text: undefined,
       reply_to_message: { message_id: 17, forum_topic_created: { name: 'Old topic' } } }) }]);
+    traceRegistrationPhase('offset-7:wait');
     await vi.waitFor(() => expect(restarted.offset).toBe(7));
+    traceRegistrationPhase('offset-7:observed');
     expect(reopened.getEndpoint(known.id)).toMatchObject({ title: 'Renamed workspace / Release planning', chatTitle: 'Renamed workspace', topicTitle: 'Release planning', isForum: true, available: true,
       people: [{ id: '123', name: 'Alex' }] });
     expect(restarted.calls.some(call => call.method === 'sendMessage')).toBe(false);
     expect(reopened.listRequests()).toHaveLength(1);
     expect(reopened.getMeta(`endpoint-alias:${known.id}`)).toBe('Моя локальная подпись');
+    traceRegistrationPhase('restart:assertions-complete');
+    traceRegistrationPhase('body:complete');
   });
 
   it('consumes an uncertain service-reply outcome without replaying the command or creating a task', async () => {
