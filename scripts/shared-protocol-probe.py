@@ -121,6 +121,12 @@ def safe_engine_driver_diagnostic(value):
                 row['version'] = version
             candidates.append(row)
         return {'kind': 'windows-desktop-candidates', 'candidates': candidates}
+    kind = value.get('kind')
+    outcome = value.get('outcome')
+    if kind == 'windows-owner-status' and outcome in ('command-failed',):
+        return {'kind': 'windows-owner-status', 'outcome': outcome}
+    if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):
+        return {'kind': 'windows-owner-readiness', 'outcome': outcome}
     return None
 
 

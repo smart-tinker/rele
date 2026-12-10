@@ -25,6 +25,12 @@ function Get-SafeEngineDriverDiagnostics {
                 $candidates.Add($row)
             }
             $safe.Add([ordered]@{ kind = 'windows-desktop-candidates'; candidates = $candidates.ToArray() })
+        } elseif ($diagnostic.kind -ceq 'windows-owner-status' -and $diagnostic.outcome -is [string] -and
+            $diagnostic.outcome -cin @('command-failed')) {
+            $safe.Add([ordered]@{ kind = 'windows-owner-status'; outcome = [string]$diagnostic.outcome })
+        } elseif ($diagnostic.kind -ceq 'windows-owner-readiness' -and $diagnostic.outcome -is [string] -and
+            $diagnostic.outcome -cin @('listener-not-ready')) {
+            $safe.Add([ordered]@{ kind = 'windows-owner-readiness'; outcome = [string]$diagnostic.outcome })
         }
     }
     return $safe.ToArray()

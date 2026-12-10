@@ -145,8 +145,9 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
+      expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-status');
+      expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-start');
       expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
-        { kind: 'windows-owner-status', outcome: 'not-running' },
         { kind: 'windows-owner-readiness', outcome: 'listener-not-ready' },
       ]);
     } finally { output.mockRestore(); }
