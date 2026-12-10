@@ -580,7 +580,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'private-host',version:'0.1.2',result:'private result'},
    {source:'path',version:'private/path',result:'shared-cli-unavailable'},
   ],discovered:[
-   {source:'desktop-install',version:'0.174.0-alpha.17',result:'unsupported-version',path:'private/path',processId:12345,message:'private failure'},
+   {source:'desktop-install',version:'9.0.0',result:'unsupported-version',path:'private/path',processId:12345,message:'private failure'},
    {source:'standard',result:'version-unconfirmed',executable:'private/path'},
    {source:'private-host',version:'0.1.2',result:'private result'},
   ],discoveryTruncated:true,message:'private failure'},
@@ -597,7 +597,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'desktop-install',version:'0.166.0-alpha.6',result:'candidate-resolution-failed'},
    {source:'path',result:'shared-cli-unavailable'},
   ],discovered:[
-   {source:'desktop-install',version:'0.174.0-alpha.17',result:'unsupported-version'},
+   {source:'desktop-install',version:'9.0.0',result:'unsupported-version'},
    {source:'standard',result:'version-unconfirmed'},
   ],discoveryTruncated:true},
  ]);
@@ -728,7 +728,7 @@ test('Windows native proof failure details use only the existing bounded CI diag
  assert.match(source,/event:\s*'codex-native-proof-failure'/u);
 });
 test('the current signed Desktop backend is covered by every supported Codex probe', async()=>{
- const version='0.171.0-alpha.13';
+ const version='0.174.0-alpha.17';
  for(const file of ['../scripts/protocol-probe.py','../scripts/managed-protocol-probe.py','../scripts/shared-protocol-probe.py','../scripts/windows/ci-standard-user-canary.ps1']) {
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   assert.ok(source.includes(version),`${file} must test the current signed Desktop backend`);
