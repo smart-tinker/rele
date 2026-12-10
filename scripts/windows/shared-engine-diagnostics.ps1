@@ -21,7 +21,7 @@ function Get-SafeEngineDriverDiagnostics {
             foreach ($candidate in @($diagnostic.candidates | Select-Object -First 8)) {
                 if ($candidate.source -notin $sources -or $candidate.result -notin $results) { continue }
                 $row = [ordered]@{ source = [string]$candidate.source }
-                if ($candidate.version -is [string] -and $candidate.version.Length -le 96 -and $candidate.version -match '^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$') { $row.version = [string]$candidate.version }
+                if ($candidate.version -is [string] -and $candidate.version.Length -le 96 -and $candidate.version -match '^[0-9]+[.][0-9]+[.][0-9]+(?:[-+][A-Za-z0-9.-]+)?$') { $row.version = [string]$candidate.version }
                 $row.result = [string]$candidate.result
                 $candidates.Add($row)
             }
@@ -29,12 +29,7 @@ function Get-SafeEngineDriverDiagnostics {
             foreach ($candidate in @($diagnostic.discovered | Select-Object -First 8)) {
                 if ($candidate.source -notin $sources -or $candidate.result -notin $discoveryResults) { continue }
                 $row = [ordered]@{ source = [string]$candidate.source }
-                if ($candidate.version -is [string] -and $candidate.version.Length -le 96 -and $candidate.version -match '^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?
-        }
-    }
-    return $safe.ToArray()
-}
-) { $row.version = [string]$candidate.version }
+                if ($candidate.version -is [string] -and $candidate.version.Length -le 96 -and $candidate.version -match '^[0-9]+[.][0-9]+[.][0-9]+(?:[-+][A-Za-z0-9.-]+)?$') { $row.version = [string]$candidate.version }
                 $row.result = [string]$candidate.result
                 $discovered.Add($row)
             }
