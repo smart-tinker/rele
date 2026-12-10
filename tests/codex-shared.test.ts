@@ -92,7 +92,7 @@ async function windowsFixture() {
   f.run.mockImplementation(async (_command, args) => ({ code: 0, stdout: args[0] === 'codex-status'
     ? JSON.stringify(owner.running ? receipt : { status: 'notRunning' })
     : args.at(-1) === '--version' ? 'codex-cli 0.163.0-alpha.11.2' : await started(args) }));
-  return { ...f, executable, installationDirectory, receipt, metadata, runtime, diagnostics, owner, calls, started,
+  return { ...f, executable, installationDirectory, receipt, metadata, runtime, diagnostics, owner, calls, started, server,
     target: { ...f.target, executable: 'codex' } };
 }
 
