@@ -568,18 +568,22 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.match(canary,/\$summary\.engineDriverDiagnostics\s*=\s*@\(Get-SafeEngineDriverDiagnostics -Diagnostics \$sharedDiagnostic\.engineDriverDiagnostics\)/u,
   'forward only sanitized EngineDriver startup diagnostics from the bounded report');
  const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
- for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed'])
+ for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed'])
   assert.ok(helper.includes(field),`the wrapper allowlist must retain ${field}`);
  assert.doesNotMatch(helper,/\.message|\.path|stderrTail|exception/u,'the wrapper must not read raw exception or path fields');
  if(process.platform!=='win32') { t.skip('PowerShell behavior is exercised by the Windows unit job'); return; }
  const {spawnSync}=await import('node:child_process');
  const rows=[
-  {kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable',message:'private failure',path:'C:\\private'},
+  {kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable',message:'private failure',path:'private/path'},
   {kind:'windows-desktop-candidates',candidates:[
-   {source:'desktop-install',version:'0.166.0-alpha.6',result:'candidate-resolution-failed',message:'private failure',path:'C:\\private'},
+   {source:'desktop-install',version:'0.166.0-alpha.6',result:'candidate-resolution-failed',message:'private failure',path:'private/path'},
    {source:'private-host',version:'0.1.2',result:'private result'},
-   {source:'path',version:'C:\\private',result:'shared-cli-unavailable'},
-  ],message:'private failure'},
+   {source:'path',version:'private/path',result:'shared-cli-unavailable'},
+  ],discovered:[
+   {source:'desktop-install',version:'9.0.0',result:'unsupported-version',path:'private/path',processId:12345,message:'private failure'},
+   {source:'standard',result:'version-unconfirmed',executable:'private/path'},
+   {source:'private-host',version:'0.1.2',result:'private result'},
+  ],discoveryTruncated:true,message:'private failure'},
  ];
  const input=JSON.stringify(rows);
  const helperPath=path.resolve(import.meta.dirname,'../scripts/windows/shared-engine-diagnostics.ps1').replace(/'/gu,"''");
@@ -592,9 +596,12 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
   {kind:'windows-desktop-candidates',candidates:[
    {source:'desktop-install',version:'0.166.0-alpha.6',result:'candidate-resolution-failed'},
    {source:'path',result:'shared-cli-unavailable'},
-  ]},
+  ],discovered:[
+   {source:'desktop-install',version:'9.0.0',result:'unsupported-version'},
+   {source:'standard',result:'version-unconfirmed'},
+  ],discoveryTruncated:true},
  ]);
- assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception/u);
+ assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception|12345/u);
 });
 test('Windows canary timeout reports bounded native RPC and driver stages', async()=>{
  const harness=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
@@ -721,7 +728,7 @@ test('Windows native proof failure details use only the existing bounded CI diag
  assert.match(source,/event:\s*'codex-native-proof-failure'/u);
 });
 test('the current signed Desktop backend is covered by every supported Codex probe', async()=>{
- const version='0.171.0-alpha.13';
+ const version='0.174.0-alpha.17';
  for(const file of ['../scripts/protocol-probe.py','../scripts/managed-protocol-probe.py','../scripts/shared-protocol-probe.py','../scripts/windows/ci-standard-user-canary.ps1']) {
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   assert.ok(source.includes(version),`${file} must test the current signed Desktop backend`);
