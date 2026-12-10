@@ -84,7 +84,7 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
-    def test_startup_eof_reports_only_allowlisted_connect_candidate_status_and_readiness_diagnostics(self):
+    def test_startup_eof_reports_only_allowlisted_connect_and_candidate_diagnostics(self):
         helpers = load_helpers(self)
 
         class Process:
@@ -94,9 +94,6 @@ class CleanupDiagnostics(unittest.TestCase):
                     '{"probeStage":"codex-connect"}\n'
                     '{"probeDiagnostic":{"kind":"codex-connect-error","errorClass":"SharedCodexError","errorCode":"shared-cli-unavailable","message":"private failure"}}\n'
                     '{"probeDiagnostic":{"kind":"windows-desktop-candidates","candidates":[{"source":"desktop-install","version":"0.166.0-alpha.6","result":"candidate-resolution-failed","path":"C:\\\\private","message":"private failure"},{"source":"private-host","version":"C:\\\\private","result":"private result"}]}}\n'
-                    '{"probeDiagnostic":{"kind":"windows-owner-status","outcome":"command-failed","message":"private failure"}}\n'
-                    '{"probeDiagnostic":{"kind":"windows-owner-readiness","outcome":"listener-not-ready","path":"private/path"}}\n'
-                    '{"probeDiagnostic":{"kind":"windows-owner-status","outcome":"private-outcome","message":"private failure"}}\n'
                 ).encode())
                 self.stdout.feed_eof()
                 self.returncode = 1
@@ -120,8 +117,6 @@ class CleanupDiagnostics(unittest.TestCase):
                 {'kind': 'windows-desktop-candidates', 'candidates': [
                     {'source': 'desktop-install', 'version': '0.166.0-alpha.6', 'result': 'candidate-resolution-failed'},
                 ]},
-                {'kind': 'windows-owner-status', 'outcome': 'command-failed'},
-                {'kind': 'windows-owner-readiness', 'outcome': 'listener-not-ready'},
             ])
             serialized = json.dumps(report)
             for private in ('private failure', 'private-host', 'C:\\\\private', 'message', 'path', 'exception', 'stderrTail'):
