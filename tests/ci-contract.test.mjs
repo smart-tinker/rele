@@ -649,7 +649,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.match(canary,/\$summary\.engineDriverDiagnostics\s*=\s*@\(Get-SafeEngineDriverDiagnostics -Diagnostics \$sharedDiagnostic\.engineDriverDiagnostics\)/u,
   'forward only sanitized EngineDriver startup diagnostics from the bounded report');
  const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
- for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed'])
+ for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed','windows-owner-status','windows-owner-readiness','command-failed','listener-not-ready'])
   assert.ok(helper.includes(field),`the wrapper allowlist must retain ${field}`);
  assert.doesNotMatch(helper,/\.message|\.path|stderrTail|exception/u,'the wrapper must not read raw exception or path fields');
  if(process.platform!=='win32') { t.skip('PowerShell behavior is exercised by the Windows unit job'); return; }
@@ -665,6 +665,8 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'standard',result:'version-unconfirmed',executable:'private/path'},
    {source:'private-host',version:'0.1.2',result:'private result'},
   ],discoveryTruncated:true,message:'private failure'},
+  {kind:'windows-owner-status',outcome:'command-failed',message:'private failure'},
+  {kind:'windows-owner-readiness',outcome:'listener-not-ready',path:'private/path'},
  ];
  const input=JSON.stringify(rows);
  const helperPath=path.resolve(import.meta.dirname,'../scripts/windows/shared-engine-diagnostics.ps1').replace(/'/gu,"''");
@@ -681,8 +683,15 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'desktop-install',version:'9.0.0',result:'unsupported-version'},
    {source:'standard',result:'version-unconfirmed'},
   ],discoveryTruncated:true},
+  {kind:'windows-owner-status',outcome:'command-failed'},
+  {kind:'windows-owner-readiness',outcome:'listener-not-ready'},
  ]);
  assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception|12345/u);
+  const unknownInput=JSON.stringify([{kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'}]);
+  const unknownScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${unknownInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
+  const unknownResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',unknownScript],{encoding:'utf8'});
+  assert.equal(unknownResult.status,0,unknownResult.stderr);
+  assert.equal(unknownResult.stdout.trim(),'');
 });
 test('Windows canary timeout reports bounded native RPC and driver stages', async()=>{
  const harness=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');

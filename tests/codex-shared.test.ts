@@ -92,7 +92,7 @@ async function windowsFixture() {
   f.run.mockImplementation(async (_command, args) => ({ code: 0, stdout: args[0] === 'codex-status'
     ? JSON.stringify(owner.running ? receipt : { status: 'notRunning' })
     : args.at(-1) === '--version' ? 'codex-cli 0.163.0-alpha.11.2' : await started(args) }));
-  return { ...f, executable, installationDirectory, receipt, metadata, runtime, diagnostics, owner, calls, started,
+  return { ...f, executable, installationDirectory, receipt, metadata, runtime, diagnostics, owner, calls, started, server,
     target: { ...f.target, executable: 'codex' } };
 }
 
@@ -111,6 +111,44 @@ describe('Windows direct shared Codex', () => {
         'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
         'windows-package-preparation', 'windows-package-verification', 'windows-owner-start',
         'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification',
+      ]);
+    } finally { output.mockRestore(); }
+  });
+
+  it('reports a bounded owner-status command failure without subprocess output', async () => {
+    const f = await windowsFixture(), privateMarker = 'private-owner-status-output';
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    f.run.mockImplementation(async () => ({ code: 1, stdout: privateMarker }));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-owner-status', outcome: 'command-failed' },
+      ]);
+      expect(JSON.stringify(rows)).not.toContain(privateMarker);
+    } finally { output.mockRestore(); }
+  });
+
+  it('separates a valid owner status from a missing listener outcome', async () => {
+    const f = await windowsFixture();
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    await new Promise<void>(resolve => f.server.close(() => resolve()));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, { ...f.options, timeoutMs: 40 }, f.installationDirectory))
+        .rejects.toMatchObject({ code: 'shared-daemon-unavailable' });
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-status');
+      expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-start');
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-owner-readiness', outcome: 'listener-not-ready' },
       ]);
     } finally { output.mockRestore(); }
   });
