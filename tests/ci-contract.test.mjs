@@ -696,7 +696,7 @@ test('Windows canary timeout reports bounded native RPC and driver stages', asyn
  assert.match(evidence,/evidence\['rpcTrace'\] = engine_snapshot\.get\('rpcTrace', \[\]\)\[-16:\]/u,'capture the latest native RPC stages');
  assert.match(summary,/\$summary\.rpcTrace = @\(\$evidence\.rpcTrace \| Select-Object -Last 16\)/u,'print only the latest bounded RPC trace');
  assert.match(summary,/\$summary\.driverOperations = @\(\$evidence\.driverOperations \| Select-Object -Last 16\)/u,'print only the latest bounded driver operation stages');
- assert.match(summary,/\$summary\.engineRequestDetails = @\([\s\S]*?event = [\s\S]*?status = [\s\S]*?Select-Object -Last 8\)/u,'identify the timed-out synthetic request without its opaque IDs');
+ assert.match(summary,/\$summary\.engineRequestDetails = @\(\$evidence\.engineRequests \| Select-Object -Last 8 \| ForEach-Object \{[\s\S]*?event = [\s\S]*?status = [\s\S]*?\n\s+\}\s*\n\s+\}\)/u,'identify the timed-out synthetic request without its opaque IDs');
  assert.match(summary,/\$summary\.engineProtocolEvents = @\(\$evidence\.engineProtocolEvents \| Select-Object kind, method \| Select-Object -Last 24\)/u,'print only safe protocol method names');
  assert.match(summary,/\$summary\.reconciliationStages = @\(\$evidence\.reconciliationStageTrace \| Select-Object operation, phase, @\{ Name = 'elapsedMs'; Expression = \{/u,'project only reconciliation stage metadata and sanitize elapsed time');
  assert.match(summary,/resultState, errorType \| Select-Object -Last 32\)/u,'print only the latest bounded reconciliation stage metadata');
