@@ -25,7 +25,7 @@ def load_helpers(test):
 class CleanupDiagnostics(unittest.TestCase):
     def test_native_start_failure_reports_only_synthetic_operation_exit_and_reason(self):
         helpers = load_helpers(self)
-        self.assertIn('safe_native_start_failure', helpers)
+        self.assertTrue('safe_native_start_failure' in helpers, 'native start failure classifier is missing')
 
         async def observe(operation, status, reason_code, exit_code):
             encoded = json.dumps({
