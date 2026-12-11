@@ -3,12 +3,13 @@ import asyncio
 import json
 import pathlib
 import re
+import sys
 import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'scripts/shared-protocol-probe.py'
-HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
+HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'safe_native_start_failure', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
 
 
 def load_helpers(test):
@@ -22,6 +23,52 @@ def load_helpers(test):
 
 
 class CleanupDiagnostics(unittest.TestCase):
+    def test_native_start_failure_reports_only_synthetic_operation_exit_and_reason(self):
+        helpers = load_helpers(self)
+
+        async def observe(operation, status, reason_code, exit_code):
+            encoded = json.dumps({
+                'status': status,
+                'reasonCode': reason_code,
+                'message': 'private child detail',
+                'path': 'C:\\\\private\\\\fixture',
+            })
+            program = 'import sys; sys.stdout.write(sys.argv[1]); sys.exit(int(sys.argv[2]))'
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', program, encoded, str(exit_code),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, _ = await process.communicate()
+            self.assertEqual(process.returncode, exit_code)
+            failure = helpers['safe_native_start_failure'](operation, process.returncode, stdout)
+            return helpers['public_console_report']({
+                'result': 'failed',
+                'failureType': 'AssertionError',
+                'nativeStartFailure': failure,
+                'exception': 'private child detail',
+                'stderrTail': ['private child detail at C:\\\\private\\\\fixture'],
+            })
+
+        async def run():
+            start = await observe('start', 'uncertain', 'uncertain', 17)
+            restart = await observe('restart', 'refused', 'clients-open', 23)
+            unknown = helpers['safe_native_start_failure']('start', 31, b'private malformed child output')
+            self.assertEqual(start['nativeStartFailure'], {
+                'operation': 'start', 'exitCode': 17, 'status': 'uncertain', 'reasonCode': 'uncertain',
+            })
+            self.assertEqual(restart['nativeStartFailure'], {
+                'operation': 'restart', 'exitCode': 23, 'status': 'refused', 'reasonCode': 'clients-open',
+            })
+            self.assertEqual(unknown, {
+                'operation': 'start', 'exitCode': 31, 'status': 'unknown', 'reasonCode': 'unknown',
+            })
+            self.assertIsNone(helpers['safe_native_start_failure']('stop', 17, b'{}'))
+            for report in (start, restart):
+                serialized = json.dumps(report)
+                for private in ('private child detail', 'C:\\\\private', 'exception', 'stderrTail', 'path', 'message'):
+                    self.assertNotIn(private, serialized)
+
+        asyncio.run(run())
+
     def test_failure_location_reports_only_probe_function_and_line(self):
         helpers = load_helpers(self)
 

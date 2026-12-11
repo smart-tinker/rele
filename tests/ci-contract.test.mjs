@@ -471,7 +471,7 @@ test('publisher verifies every incoming file against the reusable build identity
  const root=await mkdtemp(path.join(tmpdir(),'rele-attest-'));
  try {
   await mkdir(path.join(root,'bin'));
-  await writeFile(path.join(root,'bin','gh'),'#!/bin/sh\nprintf \'%s\\n\' "$*" >> calls.txt\nexit "$ATTESTATION_STATUS"\n',{mode:0o755});
+  await writeFile(path.join(root,'bin','gh'),'#!/bin/sh\nprintf \'%s\n\' "$*" >> calls.txt\nexit "$ATTESTATION_STATUS"\n',{mode:0o755});
   const files=['incoming/linux/evidence.json','incoming/linux/package.deb','incoming/windows/evidence.json','incoming/windows/package.zip'];
   for(const file of files) {await mkdir(path.dirname(path.join(root,file)),{recursive:true});await writeFile(path.join(root,file),'verified bytes');}
   const {spawnSync}=await import('node:child_process');
@@ -796,6 +796,28 @@ test('Windows canary summary exposes bounded cleanup failure categories', async(
  assert.match(summary,/engineDriverStage = if \(\$_.engineDriverStage -in @\('codex-connect'.*'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit'\)\) \{ \[string\]\$_.engineDriverStage \}/u,
   'forward only allowlisted cleanup startup stages');
  assert.doesNotMatch(summary,/\.Message|\.Exception|retainedFixture|\.Path|processPid|ownerPid/u,'do not print raw errors, runner paths, or process identifiers');
+});
+test('Windows native start failure summary keeps only bounded operation, exit and child category', async()=>{
+ const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
+ assert.match(probe,/safe_native_start_failure\(operation,\s*process\.returncode,\s*output\)/u);
+ assert.match(probe,/await native\(env, 'start'\)/u);
+ assert.match(probe,/await native\(env, 'restart'\)/u);
+ const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+ const start=canary.indexOf('$summary = [ordered]@{ stage =');
+ const end=canary.indexOf("Write-Output ('Windows canary bounded diagnostic:",start);
+ const summary=canary.slice(start,end);
+ assert.match(summary,/Get-SafeNativeStartFailure -Diagnostic \$sharedDiagnostic\.nativeStartFailure/u);
+ const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
+ assert.match(helper,/function Get-SafeNativeStartFailure/u);
+ assert.doesNotMatch(summary,/\.Message|\.Exception|stdout|stderr|\.Path/u);
+ if(process.platform==='win32') {
+  const helperPath=fileURLToPath(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url)).replace(/'/gu,"''");
+  const input=JSON.stringify({operation:'restart',exitCode:23,status:'refused',reasonCode:'clients-open',message:'private child detail',path:'C:\\\\private'});
+  const script = "$ErrorActionPreference='Stop'\n. '" + helperPath + "'\n$diagnostic = ConvertFrom-Json -InputObject '" + input.replace(/'/gu,"''") + "'\nGet-SafeNativeStartFailure -Diagnostic $diagnostic | ConvertTo-Json -Compress";
+  const actual=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8'}).trim();
+  assert.deepEqual(JSON.parse(actual),{operation:'restart',exitCode:23,status:'refused',reasonCode:'clients-open'});
+  assert.doesNotMatch(actual,/private|message|path/u);
+ }
 });
 test('Windows canary forwards only allowlisted native failure codes', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
