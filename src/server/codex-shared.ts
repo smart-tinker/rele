@@ -26,6 +26,12 @@ type WindowsSharedProbeStage =
 function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: WindowsSharedProbeStage): void {
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeStage }) + '\n');
 }
+type WindowsSharedProbeDiagnostic =
+  | { kind: 'windows-owner-status'; outcome: 'command-failed' }
+  | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' };
+function reportWindowsSharedProbeDiagnostic(env: NodeJS.ProcessEnv, probeDiagnostic: WindowsSharedProbeDiagnostic): void {
+  if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeDiagnostic }) + '\n');
+}
 
 export interface SharedCodexOptions {
   env?: NodeJS.ProcessEnv;
@@ -482,6 +488,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
     // The saved executable is desired policy; an existing owned server remains actual until explicit maintenance.
     reportWindowsSharedProbeStage(env, 'windows-owner-status');
     const current = await run(path.join(installationDirectory, 'Rele.exe'), ['codex-status', '--quiet', '--codex-home', home], timeoutMs, env);
+    if (current.code !== 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-status', outcome: 'command-failed' });
     const status = JSON.parse(current.stdout) as { status?: unknown; pendingUpdate?: unknown; pendingExe?: unknown } | null;
     if (current.code !== 0 || !status || !['notRunning', 'alreadyRunning'].includes(String(status.status))) throw invalid();
     const prior = status.status === 'notRunning' && status.pendingUpdate !== true ? await priorPackage() : undefined;
@@ -496,6 +503,16 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       reportWindowsSharedProbeStage(env, 'windows-desktop-selection');
       const candidates = discovery.installations.filter(item => item.version && SUPPORTED_CODEX_VERSIONS.includes(item.version))
         .sort((a, b) => compareCodexInstallations(a, b, 'win32'));
+      const discovered = discovery.installations.slice(0, 8).flatMap(item => {
+        if (!['desktop-process', 'desktop-install', 'path', 'standard'].includes(item.source)) return [];
+        const version = typeof item.version === 'string' && item.version.length <= 96
+          && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/u.test(item.version) ? item.version : undefined;
+        return [{
+          source: item.source, ...(version ? { version } : {}),
+          result: !version ? 'version-unconfirmed'
+            : SUPPORTED_CODEX_VERSIONS.includes(version) ? 'supported-version' : 'unsupported-version',
+        }];
+      });
       const candidateResults: { source: string; version: string; result: string }[] = [];
       const seen = new Set<string>();
       for (const candidate of candidates) {
@@ -519,6 +536,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
         if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') {
           process.stdout.write(JSON.stringify({ probeDiagnostic: {
             kind: 'windows-desktop-candidates', candidates: candidateResults.slice(0, 8),
+            discovered, discoveryTruncated: discovered.length < discovery.installations.length,
           } }) + '\n');
         }
         throw new SharedCodexError('Не найден проверенный установленный Codex Desktop.', 'shared-cli-unavailable');
@@ -552,9 +570,15 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
     if (!samePath(await realpath(actual), await realpath(receipt.executable))) throw invalid();
     reportWindowsSharedProbeStage(env, 'windows-socket-verification');
     for (;;) {
-      try { await verifyWindowsCodexSocket(receipt, Math.max(1, deadline - Date.now())); break; }
-      catch (error) {
-        if (!(error instanceof SharedCodexError) || error.code !== 'shared-daemon-unavailable' || Date.now() >= deadline) throw error;
+      try {
+        await verifyWindowsCodexSocket(receipt, Math.max(1, deadline - Date.now()));
+        break;
+      } catch (error) {
+        if (!(error instanceof SharedCodexError) || error.code !== 'shared-daemon-unavailable') throw error;
+        if (Date.now() >= deadline) {
+          reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-readiness', outcome: 'listener-not-ready' });
+          throw error;
+        }
         await delay(Math.min(100, deadline - Date.now()));
       }
     }

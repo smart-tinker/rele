@@ -429,6 +429,7 @@ try {
   assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
 
   console.log('Windows installer smoke: same-version upgrade with backup');
+  console.log('RELE_CI_STAGE=installer-same-version-upgrade-start');
   const beforeUpgradePid = instance.pid;
   const backupsBeforeUpgrade = new Set(await readdir(path.join(data, 'backups')));
   run(installer, [...installArguments, `/LOG=${path.join(temporary, 'upgrade.log')}`]);
@@ -445,6 +446,7 @@ try {
   assert.equal(backups.length, 1, 'An upgrade must create a backup before replacing the program.');
   assert.equal(await exists(path.join(data, 'backups', backups[0], 'rele.sqlite')), true);
   assert.equal(await readFile(path.join(data, 'backups', backups[0], 'config.json'), 'utf8'), configured);
+  console.log('RELE_CI_STAGE=installer-same-version-upgrade-verified');
 
   console.log('Windows installer smoke: panel opt-out survives default upgrade and explicit installer choices take precedence');
   run(launcher, ['desktop-unintegrate', '--quiet']);
@@ -457,6 +459,7 @@ try {
     ['opt-out', ['/MERGETASKS=!desktop'], false],
     ['preserve-opt-out', [], false],
   ]) {
+    console.log('RELE_CI_STAGE=installer-panel-opt-out-' + suffix + '-start');
     const previousPid = instance.pid;
     run(installer, [...installArguments, ...options, `/LOG=${path.join(temporary, suffix + '.log')}`]);
     instance = await ready(previousPid);
@@ -469,6 +472,7 @@ try {
     await sharedBackendPid(codexFixture, sharedPid);
     assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
     assert.equal(await readFile(path.join(data, 'config.json'), 'utf8'), configured);
+    console.log('RELE_CI_STAGE=installer-panel-opt-out-' + suffix + '-verified');
   }
 
   console.log('Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall');
@@ -535,7 +539,9 @@ try {
     return text.replace(/#rele-launch=[A-Za-z0-9_-]+/gu, '#rele-launch=[redacted]');
   };
   const serviceLog = await readFile(path.join(data, 'logs', 'service.log'), 'utf8').catch(() => 'No fixture service log.');
-  const evidence = { platform: 'windows', result: 'failed', error: sanitize(error.message), serviceLog: sanitize(serviceLog.slice(-12_000)), native: {} };
+  const failureType = error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError' ? 'timeout'
+    : error?.name === 'AssertionError' ? 'assertion' : 'error';
+  const evidence = { platform: 'windows', result: 'failed', failureType, error: sanitize(error.message), serviceLog: sanitize(serviceLog.slice(-12_000)), native: {} };
   const describeUrl = value => {
     if (value == null || value === '') return { kind: 'empty' };
     if (typeof value !== 'string') return { kind: 'invalid' };

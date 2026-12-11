@@ -84,7 +84,7 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
-    def test_startup_eof_reports_only_allowlisted_connect_and_candidate_diagnostics(self):
+    def test_startup_eof_reports_only_allowlisted_connect_candidate_status_and_readiness_diagnostics(self):
         helpers = load_helpers(self)
 
         class Process:
@@ -94,6 +94,9 @@ class CleanupDiagnostics(unittest.TestCase):
                     '{"probeStage":"codex-connect"}\n'
                     '{"probeDiagnostic":{"kind":"codex-connect-error","errorClass":"SharedCodexError","errorCode":"shared-cli-unavailable","message":"private failure"}}\n'
                     '{"probeDiagnostic":{"kind":"windows-desktop-candidates","candidates":[{"source":"desktop-install","version":"0.166.0-alpha.6","result":"candidate-resolution-failed","path":"C:\\\\private","message":"private failure"},{"source":"private-host","version":"C:\\\\private","result":"private result"}]}}\n'
+                    '{"probeDiagnostic":{"kind":"windows-owner-status","outcome":"command-failed","message":"private failure"}}\n'
+                    '{"probeDiagnostic":{"kind":"windows-owner-readiness","outcome":"listener-not-ready","path":"private/path"}}\n'
+                    '{"probeDiagnostic":{"kind":"windows-owner-status","outcome":"private-outcome","message":"private failure"}}\n'
                 ).encode())
                 self.stdout.feed_eof()
                 self.returncode = 1
@@ -116,13 +119,49 @@ class CleanupDiagnostics(unittest.TestCase):
                 {'kind': 'codex-connect-error', 'errorClass': 'SharedCodexError', 'errorCode': 'shared-cli-unavailable'},
                 {'kind': 'windows-desktop-candidates', 'candidates': [
                     {'source': 'desktop-install', 'version': '0.166.0-alpha.6', 'result': 'candidate-resolution-failed'},
-                ]},
+                ], 'discovered': [], 'discoveryTruncated': False},
+                {'kind': 'windows-owner-status', 'outcome': 'command-failed'},
+                {'kind': 'windows-owner-readiness', 'outcome': 'listener-not-ready'},
             ])
             serialized = json.dumps(report)
             for private in ('private failure', 'private-host', 'C:\\\\private', 'message', 'path', 'exception', 'stderrTail'):
                 self.assertNotIn(private, serialized)
 
         asyncio.run(read_eof())
+
+    def test_public_report_preserves_bounded_prefilter_discovery_only(self):
+        helpers = load_helpers(self)
+        report = helpers['public_console_report']({
+            'result': 'failed',
+            'engineDriverDiagnostics': [{
+                'kind': 'windows-desktop-candidates',
+                'candidates': [],
+                'discovered': [
+                    {'source': 'desktop-install', 'version': '0.174.0-alpha.17',
+                     'result': 'unsupported-version', 'path': 'private/path',
+                     'processId': 12345, 'message': 'private failure'},
+                    {'source': 'standard', 'result': 'version-unconfirmed',
+                     'executable': 'private/path'},
+                    {'source': 'private-host', 'version': '0.1.2',
+                     'result': 'private result'},
+                ],
+                'discoveryTruncated': True,
+                'path': 'private/path',
+            }],
+        })
+        self.assertEqual(report['engineDriverDiagnostics'], [{
+            'kind': 'windows-desktop-candidates',
+            'candidates': [],
+            'discovered': [
+                {'source': 'desktop-install', 'version': '0.174.0-alpha.17',
+                 'result': 'unsupported-version'},
+                {'source': 'standard', 'result': 'version-unconfirmed'},
+            ],
+            'discoveryTruncated': True,
+        }])
+        serialized = json.dumps(report)
+        for private in ('private', 'private-host', '0.1.2', '12345', 'message', 'path', 'executable', 'processId'):
+            self.assertNotIn(private, serialized)
 
     def test_engine_eof_waits_for_the_process_exit_code(self):
         helpers = load_helpers(self)
