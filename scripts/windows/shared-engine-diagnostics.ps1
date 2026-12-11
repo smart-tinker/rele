@@ -48,3 +48,19 @@ function Get-SafeEngineDriverDiagnostics {
     }
     return $safe.ToArray()
 }
+
+function Get-SafeNativeStartFailure {
+    param([object]$Diagnostic)
+    if (-not $Diagnostic -or $Diagnostic.operation -cnotin @('start', 'restart')) { return $null }
+    $exitCode = $null
+    if (($Diagnostic.exitCode -is [int] -or $Diagnostic.exitCode -is [long]) -and
+        [long]$Diagnostic.exitCode -ge -2147483648 -and [long]$Diagnostic.exitCode -le 4294967295) {
+        $exitCode = [long]$Diagnostic.exitCode
+    }
+    return [ordered]@{
+        operation = [string]$Diagnostic.operation
+        exitCode = $exitCode
+        status = if ($Diagnostic.status -cin @('uncertain', 'refused')) { [string]$Diagnostic.status } else { 'unknown' }
+        reasonCode = if ($Diagnostic.reasonCode -cin @('uncertain', 'clients-open', 'unsupported-diagnostics', 'busy')) { [string]$Diagnostic.reasonCode } else { 'unknown' }
+    }
+}
