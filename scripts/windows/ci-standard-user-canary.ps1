@@ -1,5 +1,5 @@
 param([ValidateSet('Parent', 'Child')][string]$Mode = 'Parent', [string]$FixtureRoot, [string]$Nonce, [switch]$RunGates, [ValidateSet('Shared', 'Installer')][string]$Phase = 'Installer', [string]$DesktopBundle, [string]$DesktopInventory, [string]$DesktopPackage, [Alias('Standalone')][switch]$StandaloneShared, [string]$PowerShell7Path, [string]$AcceptanceComputerName)
-$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17')
+$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1')
 $script:SharedReportNames = @($script:CodexVersions | ForEach-Object { 'shared-results-' + $_ + '.json' }) + @('shared-results-actual-desktop.json')
 $ErrorActionPreference = 'Stop'
 if ($StandaloneShared -and ($Mode -ne 'Parent' -or -not $RunGates)) { throw 'Standalone mode requires Parent -RunGates.' }
@@ -83,23 +83,7 @@ function Remove-FixtureProfile([string]$Sid, [hashtable]$Facts) {
     $detail = if ($lastError) { $lastError.Message } else { 'The fixture profile is still loaded.' }
     throw ('Fixture profile cleanup timed out; Loaded=' + $profile.Loaded + '; refCount=' + $profile.refCount + '; ' + $detail)
 }
-function Wait-CanaryChild([Diagnostics.Process]$Process, [DateTime]$Deadline) {
-    $lastStage = $null
-    $stdout = Join-Path $FixtureRoot 'stdout.log'
-    while (-not $Process.HasExited) {
-        $remaining = [Math]::Max(0, [int](($Deadline - [DateTime]::UtcNow).TotalMilliseconds))
-        if ($remaining -le 0) { return $false }
-        if ($Process.WaitForExit([Math]::Min($remaining, 30000))) { return $true }
-        $stage = Get-Content -LiteralPath $stdout -Tail 64 -ErrorAction SilentlyContinue |
-            Where-Object { $_ -cmatch '^RELE_CI_STAGE=[a-z0-9.-]{1,96}$' } | Select-Object -Last 1
-        if ($stage -and $stage -ne $lastStage) {
-            Write-Host ('Windows canary progress: ' + $stage)
-            $lastStage = $stage
-        }
-    }
-    return $true
-}
-
+. (Join-Path $PSScriptRoot 'canary-child-wait.ps1')
 if ($Mode -eq 'Child') {
     $marker = Get-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Raw | ConvertFrom-Json
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -231,6 +215,7 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 Invoke-SharedGates
                 $evidence.stage = 'installer'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+                Write-Output ('RELE_CI_INSTALLER_STARTED_UTC=' + [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture))
                 & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-installer.mjs')
                 if ($LASTEXITCODE -ne 0) { throw 'The standard-user Windows installer lifecycle gate failed.' }
                 $evidence.gates += 'installer'
@@ -280,8 +265,8 @@ $fixtureParent = if ($StandaloneShared -and $Phase -eq 'Shared') { $standaloneRo
 $FixtureRoot = Join-Path $fixtureParent ('rc-' + $Nonce.Substring(0, 8))
 if (Test-Path -LiteralPath $FixtureRoot) { throw 'Fixture directory already exists.' }
 New-Item -ItemType Directory -Path $FixtureRoot | Out-Null
-$user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
-$installerChildStarted = $false; $installerCleanupConfirmed = $false
+$user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesStartedAt = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
+$installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null
 $rdpSettingsChanged = $false; $serviceStartupChanged = $false; $serviceStarted = $false
 $operationalLogWasEnabled = $null; $operationalLogChanged = $false; $rdpClientLogWasEnabled = $null; $rdpClientLogChanged = $false
 $redirectorStartupChanged = $false; $redirectorStarted = $false
@@ -343,15 +328,16 @@ try {
     }
     $credential = New-Object System.Management.Automation.PSCredential ($env:COMPUTERNAME + '\' + $account), $password
     $resultPath = Join-Path $FixtureRoot 'windows-standard-user-results.json'
-    # The 155-minute run expired as the installer phase began.
-    if ($RunGates) { $gatesDeadline = [DateTime]::UtcNow.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
+    # Keep shared probes and the post-RDP installer smoke within the original 170-minute gate.
+    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
     if ($RunGates) {
         $parentStage = 'shared'
         $marker.phase = 'Shared'; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
         $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce + ' -RunGates -Phase Shared'
         if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
         $child = Start-Process -FilePath $shell -ArgumentList $arguments -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $FixtureRoot -RedirectStandardOutput (Join-Path $FixtureRoot 'stdout.log') -RedirectStandardError (Join-Path $FixtureRoot 'stderr.log') -PassThru
-        if (-not (Wait-CanaryChild -Process $child -Deadline $gatesDeadline)) { throw 'The standard-user shared phase timed out.' }
+        $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        if (-not $sharedWait.completed) { throw 'The standard-user shared phase timed out.' }
         if (-not (Test-Path -LiteralPath $resultPath)) {
             throw ('The standard-user shared phase did not produce a receipt; ExitCode=' + $child.ExitCode + '.')
         }
@@ -429,7 +415,10 @@ try {
     $credential = $null; $password.Dispose(); $password = $null
     if ($RunGates) { $childDeadline = [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
-    $childCompleted = if ($RunGates) { Wait-CanaryChild -Process $child -Deadline $gatesDeadline } else { $child.WaitForExit($childDeadline) }
+    if ($RunGates) {
+        $installerWaitEvidence = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log') -ReserveInstaller
+        $childCompleted = $installerWaitEvidence.completed
+    } else { $childCompleted = $child.WaitForExit($childDeadline) }
     if (-not $childCompleted) { throw 'Standard-user fixture child timed out.' }
     if (Test-Path -LiteralPath $resultPath) {
         $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
@@ -669,6 +658,9 @@ try {
             if ($result.phase -eq 'Installer' -and ($result.stage -in @('token', 'interactive-token', 'owner-control', 'owner-primitive', 'native-cleanup', 'desktop-appx-registration', 'shared-actual-desktop', 'installer', 'complete') -or [string]$result.stage -match '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$')) { $childStage = [string]$result.stage }
             $parentStage = if ($parentStage -in @('shared', 'rdp-session', 'installer')) { $parentStage } else { 'unknown' }
             $summary = [ordered]@{ stage = $parentStage; parentStage = $parentStage; childReceiptAvailable = $result.phase -eq 'Installer'; childStage = $childStage; reportAvailable = $false; sharedReportAvailable = $false }
+            $summary.installerWaitOutcome = if ($installerWaitEvidence -and $installerWaitEvidence.outcome -in @('process-exited', 'deadline-expired')) { [string]$installerWaitEvidence.outcome } else { 'unknown' }
+            $summary.installerReserveApplied = [bool]($installerWaitEvidence -and $installerWaitEvidence.installerReserveApplied)
+            $summary.installerWaitRemainingMs = if ($installerWaitEvidence -and $installerWaitEvidence.remainingMs -is [int]) { [Math]::Max(0, [Math]::Min(11700000, [int]$installerWaitEvidence.remainingMs)) } else { 0 }
             if ($result.phase -eq 'Installer' -and $result.stage -eq 'owner-control') {
                 $summary.ownerControlFailureAvailable = [bool]$ownerControlFailure.available
                 if ($ownerControlFailure.available) { $summary.ownerControlFailure = $ownerControlFailure.value }
