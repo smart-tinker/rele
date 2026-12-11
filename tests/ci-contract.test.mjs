@@ -561,6 +561,80 @@ test('Windows canary failure keeps child progress when shared report is absent',
   reportAvailable:false,sharedReportAvailable:false,installerProgress:['RELE_CI_STAGE=owner-control'],
  });
 });
+
+test('Windows installer failure publishes bounded progress separately from shared Desktop', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const progressStart=canary.indexOf("            $installerReports = @('installer-results.json'");
+ const progressEnd=canary.indexOf("\n                 if ($result -and $result.phase -eq 'Installer'",progressStart);
+ const attachStart=canary.indexOf("        if ($installerProgress.Count -ne 0) {");
+ const attachEnd=canary.indexOf('\n',attachStart);
+ const summaryStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
+ const summaryEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',summaryStart);
+ assert.ok(progressStart>=0&&progressEnd>progressStart&&attachStart>=0&&attachEnd>attachStart&&summaryStart>=0&&summaryEnd>summaryStart,
+  'isolate the production progress collector and bounded summary');
+ if(process.platform!=='win32') { t.skip('execute the production PowerShell canary diagnostics on Windows'); return; }
+ const rootDir=await mkdtemp(path.join(tmpdir(),'rele-installer-summary-'));
+ const fixtureRoot=path.join(rootDir,'fixture'),sourceRoot=path.join(rootDir,'published');
+ try {
+  await mkdir(path.join(fixtureRoot,'reports'),{recursive:true}); await mkdir(sourceRoot,{recursive:true});
+  const progress=[
+   'RELE_CI_STAGE=installer-same-version-upgrade-start',
+   'Windows installer smoke: same-version upgrade with backup',
+   'RELE_CI_STAGE=installer-same-version-upgrade-verified',
+   'Windows installer smoke: panel opt-out survives default upgrade and explicit installer choices take precedence',
+   'RELE_CI_STAGE=installer-panel-opt-out-preserve-panel-opt-out-start',
+   'RELE_CI_STAGE=installer-panel-opt-out-preserve-panel-opt-out-verified',
+   'Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall',
+  ];
+  await writeFile(path.join(fixtureRoot,'stdout.log'),['PRIVATE_INSTALLER_SECRET',...progress].join('\n')+'\n','utf8');
+  await writeFile(path.join(fixtureRoot,'reports','installer-failure-results.json'),JSON.stringify({
+   platform:'windows',result:'failed',failureType:'timeout',error:'PRIVATE_INSTALLER_ERROR',serviceLog:'PRIVATE_SERVICE_LOG'
+  }),'utf8');
+  await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
+   result:'passed',codexVersion:'0.174.0-alpha.17',
+   checks:Object.fromEntries(Array.from({length:16},(_,index)=>['check'+index,true]))
+  }),'utf8');
+  const progressCollector=canary.slice(progressStart,progressEnd);
+  const attachProgress=canary.slice(attachStart,attachEnd);
+  const boundedSummary=canary.slice(summaryStart,summaryEnd);
+  const script=[
+   '$ErrorActionPreference = "Stop"',
+   '$RunGates = $true',
+   '$Phase = "Installer"',
+   '$FixtureRoot = $env:RELE_TEST_FIXTURE_ROOT',
+   '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
+   '$script:SharedReportNames = @("shared-results-actual-desktop.json")',
+   '$installerProgress = [Collections.Generic.List[string]]::new()',
+   progressCollector,
+   "$result = ConvertFrom-Json -InputObject '{\"phase\":\"Installer\",\"stage\":\"installer\",\"result\":\"failed\",\"selfElevated\":false}'",
+   attachProgress,
+   '$publishedResult = Join-Path $sourceRoot "windows-standard-user-results.json"',
+   '$result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $publishedResult -Encoding UTF8',
+   '$parentStage="installer"; $sharedOutcome=$null; $rdp=$null; $rdpStartedAt=$null; $rdpTransport=@{}; $rdpModeBefore=$null; $rdpModeAfter=$null',
+   '$profileCleanupFacts=@{}; $retainedSharedFixtures=@(); $installerChildStarted=$true; $installerCleanupConfirmed=$false',
+   '$cleanupFailures=@(); $ownerControlFailure=@{available=$false;value=$null}',
+   boundedSummary
+  ].join('\n');
+  const {spawnSync}=await import('node:child_process');
+  const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+   encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot}
+  });
+  assert.equal(run.status,0,run.stderr);
+  const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
+  assert.ok(output.startsWith(prefix),output);
+  const published=JSON.parse(output.slice(prefix.length));
+  assert.deepEqual({
+   sharedResult:published.result,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
+   installerProgress:published.installerProgress,installerSmoke:published.installerSmoke,
+  },{
+   sharedResult:'passed',checksPassed:16,checksFailed:0,
+   installerProgress:progress,
+   installerSmoke:{outcome:'failed',failureType:'timeout'},
+  });
+  assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG/u);
+ } finally { await rm(rootDir,{recursive:true,force:true}); }
+});
+
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
