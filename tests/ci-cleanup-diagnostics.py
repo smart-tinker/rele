@@ -25,6 +25,7 @@ def load_helpers(test):
 class CleanupDiagnostics(unittest.TestCase):
     def test_native_start_failure_reports_only_synthetic_operation_exit_and_reason(self):
         helpers = load_helpers(self)
+        self.assertIn('safe_native_start_failure', helpers)
 
         async def observe(operation, status, reason_code, exit_code):
             encoded = json.dumps({
@@ -52,6 +53,8 @@ class CleanupDiagnostics(unittest.TestCase):
             start = await observe('start', 'uncertain', 'uncertain', 17)
             restart = await observe('restart', 'refused', 'clients-open', 23)
             unknown = helpers['safe_native_start_failure']('start', 31, b'private malformed child output')
+            unknown_reason = helpers['safe_native_start_failure'](
+                'restart', 29, json.dumps({'status': 'refused', 'reasonCode': 'private-path:C:\\fixture'}).encode())
             self.assertEqual(start['nativeStartFailure'], {
                 'operation': 'start', 'exitCode': 17, 'status': 'uncertain', 'reasonCode': 'uncertain',
             })
@@ -60,6 +63,9 @@ class CleanupDiagnostics(unittest.TestCase):
             })
             self.assertEqual(unknown, {
                 'operation': 'start', 'exitCode': 31, 'status': 'unknown', 'reasonCode': 'unknown',
+            })
+            self.assertEqual(unknown_reason, {
+                'operation': 'restart', 'exitCode': 29, 'status': 'refused', 'reasonCode': 'unknown',
             })
             self.assertIsNone(helpers['safe_native_start_failure']('stop', 17, b'{}'))
             for report in (start, restart):

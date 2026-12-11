@@ -471,7 +471,7 @@ test('publisher verifies every incoming file against the reusable build identity
  const root=await mkdtemp(path.join(tmpdir(),'rele-attest-'));
  try {
   await mkdir(path.join(root,'bin'));
-  await writeFile(path.join(root,'bin','gh'),'#!/bin/sh\nprintf \'%s\n\' "$*" >> calls.txt\nexit "$ATTESTATION_STATUS"\n',{mode:0o755});
+  await writeFile(path.join(root,'bin','gh'),'#!/bin/sh\nprintf \'%s\\n\' "$*" >> calls.txt\nexit "$ATTESTATION_STATUS"\n',{mode:0o755});
   const files=['incoming/linux/evidence.json','incoming/linux/package.deb','incoming/windows/evidence.json','incoming/windows/package.zip'];
   for(const file of files) {await mkdir(path.dirname(path.join(root,file)),{recursive:true});await writeFile(path.join(root,file),'verified bytes');}
   const {spawnSync}=await import('node:child_process');
@@ -799,9 +799,15 @@ test('Windows canary summary exposes bounded cleanup failure categories', async(
 });
 test('Windows native start failure summary keeps only bounded operation, exit and child category', async()=>{
  const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
- assert.match(probe,/safe_native_start_failure\(operation,\s*process\.returncode,\s*output\)/u);
- assert.match(probe,/await native\(env, 'start'\)/u);
- assert.match(probe,/await native\(env, 'restart'\)/u);
+ const nativeStart=probe.indexOf('    async def native(env, operation):');
+ const nativeEnd=probe.indexOf('    def remember_windows_native(',nativeStart);
+ assert.ok(nativeStart>=0&&nativeEnd>nativeStart,'all native operations share one implementation');
+ const native=probe.slice(nativeStart,nativeEnd);
+ assert.match(native,/if process\.returncode != 0:\s+report\['nativeStartFailure'\] = safe_native_start_failure\(operation, process\.returncode, output\)\s+assert process\.returncode == 0/u,
+  'capture only failed Windows native starts before the existing assertion');
+ const operations=[...probe.matchAll(/await native\(env, '(start|restart|stop)'\)/gu)].map(([,operation])=>operation);
+ assert.deepEqual(operations.filter(operation=>operation==='start'||operation==='restart'),['start','start','start','restart'],
+  'cover every real native start/restart caller through the shared implementation');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  const start=canary.indexOf('$summary = [ordered]@{ stage =');
  const end=canary.indexOf("Write-Output ('Windows canary bounded diagnostic:",start);
