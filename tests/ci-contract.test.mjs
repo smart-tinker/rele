@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { mkdtemp, writeFile, rm, mkdir, symlink, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { assertSteps, isPrereleaseVersion, packageNames, writeBundle, verifyBundles } from '../scripts/ci-contract.mjs';
 import { lookupSharedNativeRequest, summarizeSharedNativeRequest } from '../scripts/shared-probe-diagnostics.mjs';
@@ -513,17 +515,30 @@ test('one required CI gate waits for every OS matrix job', async()=>{
    !isPrivate && event==='workflow_dispatch' && release && ref==='refs/heads/main');
  }
 });
-test('Windows job timeout leaves room for its bounded standard-user native gate', async()=>{
+test('Windows gate keeps the original deadlines, bounded installer reserve, and outer timeout', async()=>{
  const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
  const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const waitHelper=await readFile(new URL('../scripts/windows/canary-child-wait.ps1',import.meta.url),'utf8');
  const verify=workflow.slice(workflow.indexOf('\n  verify:\n'));
  const jobTimeout=verify.match(/^\s+timeout-minutes:\s*\$\{\{\s*matrix\.os\s*==\s*'windows-2025'\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}\s*$/mu);
- const gateTimeout=canary.match(/AddMinutes\(\$\(if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\)\)/u);
- assert.ok(jobTimeout,'give Windows its own timeout without extending Ubuntu');
- assert.ok(gateTimeout,'read the native gate deadline from the canary');
- assert.ok(Number(gateTimeout[2])>=170,'leave 15 minutes beyond the observed 155-minute run that expired as the installer phase began');
- assert.ok(Number(jobTimeout[1])>=Number(gateTimeout[2])+60,'leave time for runner setup, later checks, and cleanup');
+ const gateMinutes=canary.match(/AddMinutes\(\$\(\s*if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\s*\)\)/u);
+ assert.ok(jobTimeout&&gateMinutes,'read the job and native gate deadlines');
+ assert.equal(Number(gateMinutes[1]),60,'preserve the Shared-only deadline');
+ assert.equal(Number(gateMinutes[2]),170,'preserve the original combined gate deadline');
+ assert.equal(Number(jobTimeout[1]),230,'preserve the outer Windows cap');
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
+ assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+35,'leave 25 reserve minutes plus 35 minutes for setup and cleanup');
+ const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
+ assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
+ assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
+ assert.match(waits[1],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
+ assert.match(waitHelper,/\$Deadline\.AddMinutes\(25\)/u,'anchor the one-time reserve to the original deadline');
+});
+test('Windows canary wait applies one bounded installer reserve through the real helper', {
+ skip: process.platform !== 'win32'
+},()=>{
+ const output=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./canary-child-wait.behavior.ps1',import.meta.url))],{encoding:'utf8',timeout:20000});
+ assert.match(output,/CANARY_WAIT_BEHAVIOR=passed/u);
 });
 test('shared protocol completion wait fits within its driver response budget', async()=>{
  const probe=await readFile(new URL('../scripts/probe-shared-codex.ts',import.meta.url),'utf8');
