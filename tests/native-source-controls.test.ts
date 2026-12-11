@@ -22,6 +22,11 @@ it.skipIf(!process.env.RELE_NATIVE_GOALS_CLI)('checks native Goal creation, paus
     completion: { nativeComplete: true, finalTurnCompleted: true, unpausedStageAccounted: true },
     approval: { requested: true, declined: true, noCommandExecution: true },
   });
+  const goalRequests = result.requests.filter((request: { phase: string }) => request.phase === 'complete' || request.phase === 'approval');
+  expect(goalRequests.filter((request: { phase: string }) => request.phase === 'complete').length).toBeGreaterThan(0);
+  expect(goalRequests.filter((request: { phase: string }) => request.phase === 'approval').length).toBeGreaterThan(0);
+  expect(goalRequests.every((request: { hasUpdateGoalTool: boolean; goalToolRoute: string }) =>
+    request.hasUpdateGoalTool && ['flat', 'goals-namespace'].includes(request.goalToolRoute))).toBe(true);
   expect(result.goalTurnNotifications).toBeGreaterThan(0);
   expect(result.turns.length).toBeGreaterThanOrEqual(3);
   expect(result.turns.every((turn: { goalField: boolean }) => turn.goalField === false)).toBe(true);

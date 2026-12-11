@@ -30,29 +30,43 @@ let phase = 'pause', completing = 0, approving = 0;
 const sse = events => events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 const completed = id => ({ type: 'response.completed', response: { id, usage: { input_tokens: 17, input_tokens_details: null, output_tokens: 3, output_tokens_details: null, total_tokens: 20 } } });
 const message = (id, text) => ({ type: 'response.output_item.done', item: { id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } });
+function findUpdateGoalTool(tools) {
+  for (const tool of tools) {
+    if (tool?.type === 'function' && tool.name === 'update_goal') return { route: 'flat', namespace: null };
+    if (tool?.type === 'namespace' && tool.name === 'goals' && Array.isArray(tool.tools)
+        && tool.tools.some(child => child?.type === 'function' && child.name === 'update_goal')) {
+      return { route: 'goals-namespace', namespace: 'goals' };
+    }
+  }
+  return { route: 'missing', namespace: null };
+}
+function goalUpdateEvent(callId, tool) {
+  return { type: 'response.output_item.done', item: { type: 'function_call', call_id: callId,
+    ...(tool.namespace ? { namespace: tool.namespace } : {}), name: 'update_goal', arguments: '{"status":"complete"}' } };
+}
 const response = (res, events) => { if (res.destroyed) return; res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' }); res.end(sse(events)); };
 const provider = createServer(async (req, res) => {
   const chunks = []; for await (const chunk of req) chunks.push(chunk);
   if (req.method !== 'POST' || !req.url.endsWith('/responses')) { res.writeHead(404); res.end(); return; }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   const nativeTurnId = notifications.findLast(event => event.method === 'turn/started')?.params.turn.id;
+  const goalTool = findUpdateGoalTool(body.tools ?? []);
   requests.push({ path: req.url, phase, nativeTurnId, goalNotificationSeenBeforeResponse: notifications.some(event => event.method === 'thread/goal/updated' && event.params.turnId === nativeTurnId),
-    model: body.model, hasGoalContext: JSON.stringify(body.input).includes('<goal_context>'),
-    toolNames: (body.tools ?? []).map(tool => tool.name).filter(Boolean) });
+    model: body.model, hasGoalContext: JSON.stringify(body.input).includes('<goal_context>'), goalToolRoute: goalTool.route });
   if (phase === 'approval') {
     if (++approving === 1) response(res, [
       { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fixture-declined-command', name: 'exec_command',
         arguments: JSON.stringify({ cmd: 'printf fixture', sandbox_permissions: 'require_escalated', justification: 'Synthetic fixture: decline this command; do not execute it.' }) } }, completed('approval-response'),
     ]);
     else if (approving === 2) response(res, [
-      { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fixture-complete-approved-goal', name: 'update_goal', arguments: '{"status":"complete"}' } }, completed('approval-complete-response'),
+      goalUpdateEvent('fixture-complete-approved-goal', goalTool), completed('approval-complete-response'),
     ]);
     else response(res, [message('approval-final', 'Fixture declined command and completed Goal.'), completed('approval-final-response')]);
   } else if (phase === 'pause') held.push(res);
   else if (++completing === 1) response(res, [message('unpaused-stage', 'Fixture resumed public stage.'), completed('stage-response')]);
   else if (completing === 2) response(res, [
     { type: 'response.created', response: { id: 'complete-tool-response' } },
-    { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fixture-complete-goal', name: 'update_goal', arguments: '{"status":"complete"}' } },
+    goalUpdateEvent('fixture-complete-goal', goalTool),
     completed('complete-tool-response'),
   ]);
   else response(res, [message(`final-${completing}`, 'Fixture goal complete.'), completed(`final-response-${completing}`)]);
@@ -171,7 +185,7 @@ try {
       goalAttributionBeforeDecline: approvals[0]?.goalAttributionBeforeDecline,
       noCommandExecution, commandReceipts, persistedCommandItems: approvalPage.data.flatMap(turn => turn.items).filter(item => item.type === 'commandExecution').length },
     goalTurnNotifications: goalEvents.length, notifiedTurnIds: [...new Set(goalEvents.map(event => event.params.turnId))], turns,
-    requests: requests.map(({ toolNames, ...request }) => ({ ...request, hasUpdateGoalTool: toolNames.includes('update_goal') })),
+    requests: requests.map(request => ({ ...request, hasUpdateGoalTool: request.goalToolRoute !== 'missing' })),
     eventMethods: [...new Set(notifications.map(event => event.method))], ordering, finalGoalStatus: goal.status };
   await writeFile(join(directory, 'result.json'), JSON.stringify(result, null, 2), { mode: 0o600 });
   process.stdout.write(JSON.stringify(result) + '\n');
