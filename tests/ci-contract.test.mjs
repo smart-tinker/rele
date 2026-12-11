@@ -806,7 +806,7 @@ test('Windows native start failure summary keeps only bounded operation, exit an
  assert.match(native,/if process\.returncode != 0:\s+report\['nativeStartFailure'\] = safe_native_start_failure\(operation, process\.returncode, output\)\s+assert process\.returncode == 0/u,
   'capture only failed Windows native starts before the existing assertion');
  const operations=[...probe.matchAll(/await native\(env, '(start|restart|stop)'\)/gu)].map(([,operation])=>operation);
- assert.deepEqual(operations.filter(operation=>operation==='start'||operation==='restart'),['start','start','start','restart'],
+ assert.deepEqual(operations.filter(operation=>operation==='start'||operation==='restart'),['start','start','start','start','restart'],
   'cover every real native start/restart caller through the shared implementation');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  const start=canary.indexOf('$summary = [ordered]@{ stage =');
