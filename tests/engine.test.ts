@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,6 +20,13 @@ const THREAD = 'codex-shared-thread';
 const fixtures: Array<{ engine: Engine; store: Store }> = [];
 const directories: string[] = [];
 const pending: Array<() => void> = [];
+let timeQuestionGenerationExpiry = false;
+type QuestionGenerationPhase = 'seed' | 'replace+settle' | 'teardown';
+function reportQuestionGenerationPhase(phase: QuestionGenerationPhase, startedAt?: number): void {
+  if (startedAt === undefined) { console.info(`RELE_TEST_PHASE phase=${phase} state=start`); return; }
+  const elapsed = Math.max(0, Math.round(performance.now() - startedAt));
+  console.info(`RELE_TEST_PHASE phase=${phase} state=complete duration_ms=${Math.min(elapsed, 15_000)} capped=${elapsed > 15_000}`);
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -574,12 +582,19 @@ async function requestApproval(f: ReturnType<typeof fixture>, request: ReleReque
 }
 
 afterEach(async () => {
-  for (const reject of pending.splice(0)) reject();
-  for (const { engine } of fixtures) await engine.stop();
-  for (const { store } of fixtures.splice(0)) store.close();
-  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
+  const teardownStarted = timeQuestionGenerationExpiry ? performance.now() : undefined;
+  if (teardownStarted !== undefined) reportQuestionGenerationPhase('teardown');
+  try {
+    for (const reject of pending.splice(0)) reject();
+    for (const { engine } of fixtures) await engine.stop();
+    for (const { store } of fixtures.splice(0)) store.close();
+    for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  } finally {
+    if (teardownStarted !== undefined) reportQuestionGenerationPhase('teardown', teardownStarted);
+    timeQuestionGenerationExpiry = false;
+  }
 });
 
 describe('Engine trace enqueue rejection evidence', () => {
@@ -3877,12 +3892,30 @@ describe('Engine interactive Slack questions', () => {
   });
 
   it('expires all pending questions and rejects an older generation even if a native RPC ID is reused', async () => {
+    timeQuestionGenerationExpiry = true;
     const f = await questionFixture();
-    for (let i = 0; i < 1001; i++) f.store.addApproval({ requestId: f.request.id, turnId: 'turn-1', itemId: `history-${i}`,
-      rpcId: `history-${i}`, method: 'item/commandExecution/requestApproval', title: 'History', details: '', status: 'answered' });
+    const seedStarted = performance.now(); reportQuestionGenerationPhase('seed');
+    const seedDb = new DatabaseSync(f.path, { enableForeignKeyConstraints: true });
+    try {
+      seedDb.exec('PRAGMA synchronous = FULL; BEGIN IMMEDIATE;');
+      const addApproval = seedDb.prepare(`INSERT INTO approvals (id,request_id,turn_id,item_id,rpc_id,method,title,details,questions,status,decision,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const createdAt = new Date().toISOString();
+      for (let i = 0; i < 1001; i++) addApproval.run(randomUUID(), f.request.id, 'turn-1', `history-${i}`, JSON.stringify(`history-${i}`),
+        'item/commandExecution/requestApproval', 'History', '', null, 'answered', null, createdAt, createdAt);
+      seedDb.exec('COMMIT');
+    } catch (error) {
+      try { seedDb.exec('ROLLBACK'); } catch { /* preserve the original seed error */ }
+      throw error;
+    } finally {
+      try { seedDb.close(); }
+      finally { reportQuestionGenerationPhase('seed', seedStarted); }
+    }
     const next = new FakeCodex(); next.pendingRequests.add(f.approval.rpcId!);
     next.locations.set(f.request.id, { state: 'running', turnId: 'turn-1' });
-    f.engine.replaceCodex(next); await f.engine.settled();
+    const replaceStarted = performance.now(); reportQuestionGenerationPhase('replace+settle');
+    try { f.engine.replaceCodex(next); await f.engine.settled(); }
+    finally { reportQuestionGenerationPhase('replace+settle', replaceStarted); }
     expect(f.store.getApproval(f.approval.id)?.status).toBe('expired');
     f.store.updateApproval(f.approval.id, { status: 'pending' });
     expect(() => f.engine.question(f.context)).toThrow();
