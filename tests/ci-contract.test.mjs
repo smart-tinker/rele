@@ -585,6 +585,12 @@ test('Windows installer failure publishes bounded progress separately from share
    'Windows installer smoke: panel opt-out survives default upgrade and explicit installer choices take precedence',
    'RELE_CI_STAGE=installer-panel-opt-out-preserve-panel-opt-out-start',
    'RELE_CI_STAGE=installer-panel-opt-out-preserve-panel-opt-out-verified',
+   'RELE_CI_STAGE=installer-panel-opt-out-override-panel-opt-out-start',
+   'RELE_CI_STAGE=installer-panel-opt-out-override-panel-opt-out-verified',
+   'RELE_CI_STAGE=installer-panel-opt-out-opt-out-start',
+   'RELE_CI_STAGE=installer-panel-opt-out-opt-out-verified',
+   'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-start',
+   'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-verified',
    'Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall',
   ];
   await writeFile(path.join(fixtureRoot,'stdout.log'),['PRIVATE_INSTALLER_SECRET',...progress].join('\n')+'\n','utf8');

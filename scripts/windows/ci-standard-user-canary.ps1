@@ -752,6 +752,7 @@ try {
                     }
                 } catch { $summary.reportAvailable = $false }
             }
+            if ($result.installerProgress) { $summary.installerProgress = @($result.installerProgress | Select-Object -Last 16) }
             $installerSmoke = [ordered]@{ reportAvailable = $false; outcome = 'unknown'; failureType = 'unknown' }
             $installerFailurePath = Join-Path $sourceRoot 'installer-failure-results.json'
             $installerSuccessPath = Join-Path $sourceRoot 'installer-results.json'
@@ -774,7 +775,6 @@ try {
                 }
             } catch { }
             $summary.installerSmoke = $installerSmoke
-            if ($result.installerProgress) { $summary.installerProgress = @($result.installerProgress | Select-Object -Last 8) }
             Write-Output ('Windows canary bounded diagnostic: ' + ($summary | ConvertTo-Json -Compress -Depth 4))
         }
     }

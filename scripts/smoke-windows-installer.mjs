@@ -472,6 +472,7 @@ try {
     await sharedBackendPid(codexFixture, sharedPid);
     assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
     assert.equal(await readFile(path.join(data, 'config.json'), 'utf8'), configured);
+    console.log('RELE_CI_STAGE=installer-panel-opt-out-' + suffix + '-verified');
   }
 
   console.log('Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall');
