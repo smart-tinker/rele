@@ -215,6 +215,7 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 Invoke-SharedGates
                 $evidence.stage = 'installer'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+                Write-Output ('RELE_CI_INSTALLER_STARTED_UTC=' + [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture))
                 & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-installer.mjs')
                 if ($LASTEXITCODE -ne 0) { throw 'The standard-user Windows installer lifecycle gate failed.' }
                 $evidence.gates += 'installer'
@@ -264,7 +265,7 @@ $fixtureParent = if ($StandaloneShared -and $Phase -eq 'Shared') { $standaloneRo
 $FixtureRoot = Join-Path $fixtureParent ('rc-' + $Nonce.Substring(0, 8))
 if (Test-Path -LiteralPath $FixtureRoot) { throw 'Fixture directory already exists.' }
 New-Item -ItemType Directory -Path $FixtureRoot | Out-Null
-$user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
+$user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesStartedAt = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
 $installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null
 $rdpSettingsChanged = $false; $serviceStartupChanged = $false; $serviceStarted = $false
 $operationalLogWasEnabled = $null; $operationalLogChanged = $false; $rdpClientLogWasEnabled = $null; $rdpClientLogChanged = $false
@@ -328,14 +329,14 @@ try {
     $credential = New-Object System.Management.Automation.PSCredential ($env:COMPUTERNAME + '\' + $account), $password
     $resultPath = Join-Path $FixtureRoot 'windows-standard-user-results.json'
     # Keep shared probes and the post-RDP installer smoke within the original 170-minute gate.
-    if ($RunGates) { $gatesDeadline = [DateTime]::UtcNow.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
+    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
     if ($RunGates) {
         $parentStage = 'shared'
         $marker.phase = 'Shared'; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
         $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce + ' -RunGates -Phase Shared'
         if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
         $child = Start-Process -FilePath $shell -ArgumentList $arguments -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $FixtureRoot -RedirectStandardOutput (Join-Path $FixtureRoot 'stdout.log') -RedirectStandardError (Join-Path $FixtureRoot 'stderr.log') -PassThru
-        $sharedWait = Wait-CanaryChild -Process $child -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
         if (-not $sharedWait.completed) { throw 'The standard-user shared phase timed out.' }
         if (-not (Test-Path -LiteralPath $resultPath)) {
             throw ('The standard-user shared phase did not produce a receipt; ExitCode=' + $child.ExitCode + '.')
@@ -415,7 +416,7 @@ try {
     if ($RunGates) { $childDeadline = [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
     if ($RunGates) {
-        $installerWaitEvidence = Wait-CanaryChild -Process $child -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log') -ReserveInstaller
+        $installerWaitEvidence = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log') -ReserveInstaller
         $childCompleted = $installerWaitEvidence.completed
     } else { $childCompleted = $child.WaitForExit($childDeadline) }
     if (-not $childCompleted) { throw 'Standard-user fixture child timed out.' }

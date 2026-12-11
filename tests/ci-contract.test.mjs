@@ -521,20 +521,24 @@ test('Windows gate keeps the original deadlines, bounded installer reserve, and 
  const waitHelper=await readFile(new URL('../scripts/windows/canary-child-wait.ps1',import.meta.url),'utf8');
  const verify=workflow.slice(workflow.indexOf('\n  verify:\n'));
  const jobTimeout=verify.match(/^\s+timeout-minutes:\s*\$\{\{\s*matrix\.os\s*==\s*'windows-2025'\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}\s*$/mu);
- const gateMinutes=canary.match(/AddMinutes\(\$\(\s*if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\s*\)\)/u);
+ const gateMinutes=canary.match(/gatesStartedAt = \[DateTime\]::UtcNow; \$gatesDeadline = \$gatesStartedAt\.AddMinutes\(\$\(\s*if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\s*\)\)/u);
  assert.ok(jobTimeout&&gateMinutes,'read the job and native gate deadlines');
  assert.equal(Number(gateMinutes[1]),60,'preserve the Shared-only deadline');
  assert.equal(Number(gateMinutes[2]),170,'preserve the original combined gate deadline');
  assert.equal(Number(jobTimeout[1]),230,'preserve the outer Windows cap');
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
  assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+35,'leave 25 reserve minutes plus 35 minutes for setup and cleanup');
- const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
+ const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -GateStartedAt \$gatesStartedAt -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
  assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
  assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
  assert.match(waits[1],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
  assert.match(waitHelper,/\$Deadline\.AddMinutes\(25\)/u,'anchor the one-time reserve to the original deadline');
+ const stage=canary.indexOf("Write-Output ('RELE_CI_STAGE=' + $evidence.stage)");
+ const installerStamp=canary.indexOf("RELE_CI_INSTALLER_STARTED_UTC=");
+ const smoke=canary.indexOf('smoke-windows-installer.mjs',installerStamp);
+ assert.ok(stage>=0&&stage<installerStamp&&installerStamp<smoke,'emit the bounded installer start stamp at the smoke boundary');
 });
-test('Windows canary wait applies one bounded installer reserve through the real helper', {
+test('Windows canary wait applies the timestamped installer reserve through the real helper', {
  skip: process.platform !== 'win32'
 },()=>{
  const output=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./canary-child-wait.behavior.ps1',import.meta.url))],{encoding:'utf8',timeout:20000});
@@ -563,6 +567,7 @@ test('Windows canary failure keeps child progress when shared report is absent',
  const script=[
   '$RunGates = $true',
   "$parentStage = 'installer'",
+  '$installerWaitEvidence = $null',
   "$sourceRoot = Join-Path $env:TEMP ('rele-canary-summary-' + [guid]::NewGuid().ToString('N'))",
   "$result = ConvertFrom-Json -InputObject '" + input + "'",
   canary.slice(blockStart,blockEnd),
@@ -573,7 +578,7 @@ test('Windows canary failure keeps child progress when shared report is absent',
  assert.ok(outputLine.startsWith(prefix),outputLine);
  assert.deepEqual(JSON.parse(outputLine.slice(prefix.length)),{
   stage:'installer',parentStage:'installer',childReceiptAvailable:false,childStage:'unknown',
-  reportAvailable:false,sharedReportAvailable:false,installerProgress:['RELE_CI_STAGE=owner-control'],
+  reportAvailable:false,sharedReportAvailable:false,installerWaitOutcome:'unknown',installerReserveApplied:false,installerWaitRemainingMs:0,installerProgress:['RELE_CI_STAGE=owner-control'],
   installerSmoke:{reportAvailable:false,outcome:'unknown',failureType:'unknown'},
  });
 });
