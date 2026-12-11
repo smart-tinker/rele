@@ -613,7 +613,7 @@ try {
             foreach ($name in ($installerReports + $script:SharedReportNames)) { $report = Join-Path $FixtureRoot ('reports\' + $name); if (Test-Path -LiteralPath $report) { Copy-Item -LiteralPath $report -Destination (Join-Path $sourceRoot $name) } }
             $stdout = Join-Path $FixtureRoot 'stdout.log'
             if (Test-Path -LiteralPath $stdout) {
-                $allowed = @('Windows installer smoke: an unknown startup script is preserved', 'Windows installer smoke: a previous portable process is not killed', 'Windows installer smoke: foreign Desktop settings are preserved without blocking installation', 'Windows installer smoke: the Codex wrapper preserves argv, profile, data and raw bytes', 'Windows installer smoke: launcher restart', 'Windows installer smoke: same-version upgrade with backup', 'Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall', 'Windows installer smoke: uninstall preserves data', 'Windows installer cleanup: desktop-environment', 'Windows installer cleanup: held-adapter', 'Windows installer cleanup: native-daemon', 'Windows installer cleanup: files', 'Windows installer cleanup: complete')
+                $allowed = @('Windows installer smoke: an unknown startup script is preserved', 'Windows installer smoke: a previous portable process is not killed', 'Windows installer smoke: foreign Desktop settings are preserved without blocking installation', 'Windows installer smoke: the Codex wrapper preserves argv, profile, data and raw bytes', 'Windows installer smoke: launcher restart', 'Windows installer smoke: same-version upgrade with backup', 'Windows installer smoke: panel opt-out survives default upgrade and explicit installer choices take precedence', 'Windows installer smoke: owned Desktop settings restore and later foreign changes survive uninstall', 'Windows installer smoke: uninstall preserves data', 'Windows installer cleanup: desktop-environment', 'Windows installer cleanup: held-adapter', 'Windows installer cleanup: native-daemon', 'Windows installer cleanup: files', 'Windows installer cleanup: complete')
                 Get-Content -LiteralPath $stdout -Tail 64 | Where-Object { $_ -in $allowed -or $_ -cmatch '^RELE_CI_STAGE=[a-z0-9.-]{1,96}$' } | Select-Object -Last 32 | ForEach-Object { $installerProgress.Add([string]$_) }
             }
                  if ($result -and $result.phase -eq 'Installer' -and $result.stage -eq 'owner-control' -and (Test-Path -LiteralPath $stdout -PathType Leaf)) {
@@ -752,6 +752,28 @@ try {
                     }
                 } catch { $summary.reportAvailable = $false }
             }
+            $installerSmoke = [ordered]@{ reportAvailable = $false; outcome = 'unknown'; failureType = 'unknown' }
+            $installerFailurePath = Join-Path $sourceRoot 'installer-failure-results.json'
+            $installerSuccessPath = Join-Path $sourceRoot 'installer-results.json'
+            try {
+                $hasInstallerFailure = Test-Path -LiteralPath $installerFailurePath -PathType Leaf
+                $hasInstallerSuccess = Test-Path -LiteralPath $installerSuccessPath -PathType Leaf
+                if ($hasInstallerFailure -and -not $hasInstallerSuccess) {
+                    $installerSmokeReport = Get-Content -LiteralPath $installerFailurePath -Raw | ConvertFrom-Json
+                    if ($installerSmokeReport.platform -is [string] -and $installerSmokeReport.platform -eq 'windows' -and $installerSmokeReport.result -is [string] -and $installerSmokeReport.result -eq 'failed') {
+                        $installerSmoke.reportAvailable = $true
+                        $installerSmoke.outcome = 'failed'
+                        $installerSmoke.failureType = if ($installerSmokeReport.failureType -is [string] -and $installerSmokeReport.failureType -in @('assertion', 'timeout', 'error')) { [string]$installerSmokeReport.failureType } else { 'other' }
+                    }
+                } elseif ($hasInstallerSuccess -and -not $hasInstallerFailure) {
+                    $installerSmokeReport = Get-Content -LiteralPath $installerSuccessPath -Raw | ConvertFrom-Json
+                    if ($installerSmokeReport.platform -is [string] -and $installerSmokeReport.platform -eq 'windows' -and $installerSmokeReport.result -is [string] -and $installerSmokeReport.result -eq 'passed') {
+                        $installerSmoke.reportAvailable = $true
+                        $installerSmoke.outcome = 'passed'
+                    }
+                }
+            } catch { }
+            $summary.installerSmoke = $installerSmoke
             if ($result.installerProgress) { $summary.installerProgress = @($result.installerProgress | Select-Object -Last 8) }
             Write-Output ('Windows canary bounded diagnostic: ' + ($summary | ConvertTo-Json -Compress -Depth 4))
         }

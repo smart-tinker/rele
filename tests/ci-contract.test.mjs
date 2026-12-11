@@ -559,6 +559,7 @@ test('Windows canary failure keeps child progress when shared report is absent',
  assert.deepEqual(JSON.parse(outputLine.slice(prefix.length)),{
   stage:'installer',parentStage:'installer',childReceiptAvailable:false,childStage:'unknown',
   reportAvailable:false,sharedReportAvailable:false,installerProgress:['RELE_CI_STAGE=owner-control'],
+  installerSmoke:{reportAvailable:false,outcome:'unknown',failureType:'unknown'},
  });
 });
 
@@ -629,7 +630,7 @@ test('Windows installer failure publishes bounded progress separately from share
   },{
    sharedResult:'passed',checksPassed:16,checksFailed:0,
    installerProgress:progress,
-   installerSmoke:{outcome:'failed',failureType:'timeout'},
+   installerSmoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
   });
   assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG/u);
  } finally { await rm(rootDir,{recursive:true,force:true}); }
