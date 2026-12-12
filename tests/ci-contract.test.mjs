@@ -1211,12 +1211,51 @@ test('Windows owner-control diagnostics distinguish status timeout from exhauste
  assert.doesNotMatch(timeoutMarker + exitMarker, /private timeout details|private exit details|ETIMEDOUT|exitCode|private timeout output|private exit output|Synthetic|synthetic-secret/u);
 });
 
+
+test('Windows owner-control diagnostics classify initial start failures without exposing raw details', () => {
+ const privateDetails = 'PRIVATE_OWNER_CONTROL_DETAIL';
+ const privateArgs = ['C:\\Synthetic\\Fixture', '--synthetic-secret'];
+ const cases = [
+  {
+   error: Object.assign(new Error(privateDetails), { code: 'ETIMEDOUT' }),
+   calls: [
+    { phase: 'status-missing', command: 'codex-start', errorCode: 'ENOENT' },
+    { phase: 'start-initial', command: 'codex-status', errorCode: 'ETIMEDOUT' },
+    { phase: 'start-initial', command: 'codex-start', errorCode: 'ETIMEDOUT', durationMs: 60000, args: privateArgs, errorReceipt: privateDetails }
+   ],
+   errorType: 'error', outcome: 'codex-start-timeout'
+  },
+  {
+   error: Object.assign(new Error(privateDetails), { code: 'ENOENT' }),
+   calls: [{ phase: 'start-initial', command: 'codex-start', errorCode: 'ENOENT', args: privateArgs, errorReceipt: privateDetails }],
+   errorType: 'error', outcome: 'codex-start-spawn-error'
+  },
+  {
+   error: Object.assign(new Error(privateDetails), { name: 'AssertionError' }),
+   calls: [{ phase: 'start-initial', command: 'codex-start', exitCode: 17, args: privateArgs, errorReceipt: privateDetails }],
+   errorType: 'assertion', outcome: 'codex-start-exit-nonzero'
+  },
+  {
+   error: Object.assign(new SyntaxError(privateDetails), { code: 'PRIVATE_UNKNOWN_CODE' }),
+   calls: [{ phase: 'start-initial', command: 'codex-start', exitCode: 0, args: privateArgs, errorReceipt: privateDetails }],
+   errorType: 'syntax', outcome: 'other'
+  }
+ ];
+ const markers = cases.map(({ error, calls }) => formatOwnerControlFailure({
+  phase: 'start-initial', error, cleanupConfirmed: true, controllerCalls: calls
+ }));
+ assert.deepEqual(markers.map(parseOwnerControlFailureOutput), cases.map(({ errorType, outcome }) => ({
+  phase: 'start-initial', errorType, cleanup: 'passed', outcome
+ })));
+ assert.doesNotMatch(markers.join('\n'), /ETIMEDOUT|ENOENT|PRIVATE_UNKNOWN_CODE|PRIVATE_OWNER_CONTROL_DETAIL|Synthetic|synthetic-secret|errorReceipt|durationMs|args/u);
+});
+
 test('Windows canary captures owner-control diagnostics before deleting its fixture', async () => {
  const canary = await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1', import.meta.url), 'utf8');
  const diagnosticRead = canary.indexOf('$parsed = & $marker.node $parser $stdout');
  const fixtureRemoval = canary.indexOf('Remove-Item -LiteralPath $FixtureRoot -Recurse -Force');
  assert.ok(diagnosticRead >= 0 && fixtureRemoval > diagnosticRead, 'read the bounded child marker while its fixture output still exists');
- assert.ok(canary.includes("$failure.outcome -is [string] -and $failure.outcome -in @('codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other')"), 'allow only bounded recovery outcomes');
+ assert.ok(canary.includes("$failure.outcome -is [string] -and $failure.outcome -in @('codex-start-timeout', 'codex-start-spawn-error', 'codex-start-exit-nonzero', 'codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other')"), 'allow only bounded owner-control outcomes');
  assert.ok(canary.includes('outcome = [string]$failure.outcome'), 'copy the allowlisted outcome into the parent summary');
 });
 
