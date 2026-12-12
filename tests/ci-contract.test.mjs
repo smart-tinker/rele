@@ -568,6 +568,78 @@ test('shared protocol completion wait fits within its driver response budget', a
  assert.ok(/ENGINE_WAIT_READ_TIMEOUT_SECONDS = 120/u.test(harness),'keep the harness listening beyond its turn wait');
  assert.ok(/timeout = ENGINE_CANCEL_READ_TIMEOUT_SECONDS if action == 'cancel' else ENGINE_WAIT_READ_TIMEOUT_SECONDS if action == 'wait' else ENGINE_READ_TIMEOUT_SECONDS/u.test(harness));
 });
+
+test('Windows canary accepts only exact string identity fields from each receipt', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const checkFor=message=>{
+  const at=canary.indexOf("throw '" + message + "'");
+  assert.ok(at>=0,'keep the production check for '+message);
+  const start=canary.lastIndexOf('\n',at)+1,end=canary.indexOf('\n',at);
+  assert.ok(end>start,'keep the production check on one executable line: '+message);
+  return canary.slice(start,end).trim();
+ };
+ const checks={
+  parent:checkFor('Standard-user fixture identity mismatch.'),
+  shared:checkFor('Invalid standard-user shared phase receipt.'),
+  interactive:checkFor('Invalid InteractiveToken canary receipt.'),
+ };
+ const helperStart=canary.indexOf('function Test-CanaryStringFields(');
+ const helperEnd=helperStart<0?-1:canary.indexOf('\nfunction ',helperStart+1);
+ const helper=helperStart<0?'':canary.slice(helperStart,helperEnd<0?undefined:helperEnd);
+ const nonce='Synthetic-Nonce-AbC-123',sid='S-1-5-21-111-222-333-1001';
+ const valid={
+  parent:{nonce,sid,phase:'Installer',runGates:true},
+  shared:{nonce,sid,phase:'Shared',result:'passed',selfElevated:false},
+  interactive:{nonce,sid,elevated:false,sessionId:4242},
+ };
+ const cases=[],copy=value=>JSON.parse(JSON.stringify(value));
+ for(const [kind,fields] of [['parent',['nonce','sid','phase']],['shared',['nonce','sid','phase']],['interactive',['nonce','sid']]]){
+  cases.push({kind,record:copy(valid[kind]),markerSession:4242,accepted:true});
+  for(const field of fields){
+   const missing=copy(valid[kind]);delete missing[field];
+   cases.push({kind,record:missing,markerSession:4242,accepted:false});
+   const wrongType=copy(valid[kind]);wrongType[field]=[wrongType[field]];
+   cases.push({kind,record:wrongType,markerSession:4242,accepted:false});
+   const mismatch=copy(valid[kind]);
+   mismatch[field]=field==='sid'?'s'+sid.slice(1):field==='phase'?mismatch[field].toLowerCase():mismatch[field].toUpperCase();
+   cases.push({kind,record:mismatch,markerSession:4242,accepted:false});
+  }
+ }
+ for(const [field,value] of [['elevated',true],['sessionId',4243]]){
+  const record=copy(valid.interactive);record[field]=value;
+  cases.push({kind:'interactive',record,markerSession:4242,accepted:false});
+ }
+ if(process.platform!=='win32') { t.skip('execute the production receipt checks with synthetic inputs on Windows'); return; }
+ const payload=JSON.stringify(cases).replaceAll("'","''");
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  helper,
+  "$fixtureCases = ConvertFrom-Json -InputObject '" + payload + "'",
+  '$results = @()',
+  'foreach ($case in $fixtureCases) {',
+  " $Nonce = 'Synthetic-Nonce-AbC-123'; $sid = 'S-1-5-21-111-222-333-1001'",
+  " $Phase = if ($case.kind -eq 'shared') { 'Shared' } else { 'Installer' }",
+  ' $RunGates = [System.Management.Automation.SwitchParameter]$true',
+  ' $marker = $case.record; $receipt = $case.record',
+  ' $marker | Add-Member -NotePropertyName rdpSessionId -NotePropertyValue $case.markerSession -Force',
+  ' $accepted = $false',
+  ' try {',
+  '  if ($case.kind -eq "parent") { ' + checks.parent + ' }',
+  '  elseif ($case.kind -eq "shared") { ' + checks.shared + ' }',
+  '  elseif ($case.kind -eq "interactive") { ' + checks.interactive + ' }',
+  "  else { throw 'Unknown synthetic check.' }",
+  '  $accepted = $true',
+  ' } catch { $accepted = $false }',
+  ' $results += [bool]$accepted',
+  '}',
+  'ConvertTo-Json -InputObject @($results) -Compress',
+ ].filter(Boolean).join('\n');
+ const {spawnSync}=await import('node:child_process');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000});
+ assert.equal(run.status,0,run.stderr);
+ assert.deepEqual(JSON.parse(run.stdout.trim()),cases.map(testCase=>testCase.accepted));
+});
+
 test('Windows canary failure keeps child progress when shared report is absent', async t=>{
  const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const blockStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
