@@ -31,7 +31,7 @@ function Read-InstallerPhaseReceipt([string]$Path, [string]$Nonce, [string]$Sid)
     } catch {
         return [pscustomobject]@{ outcome = 'invalid'; receipt = $null }
     }
-    if ($null -eq $receipt -or $receipt -isnot [pscustomobject] -or $receipt.nonce -ne $Nonce -or $receipt.sid -ne $Sid -or $receipt.phase -ne 'Installer') {
+    if ($null -eq $receipt -or $receipt -isnot [pscustomobject] -or $receipt.nonce -isnot [string] -or $receipt.nonce -cne $Nonce -or $receipt.sid -isnot [string] -or $receipt.sid -cne $Sid -or $receipt.phase -isnot [string] -or $receipt.phase -cne 'Installer') {
         return [pscustomobject]@{ outcome = 'invalid'; receipt = $null }
     }
     return [pscustomobject]@{ outcome = 'verified'; receipt = $receipt }
