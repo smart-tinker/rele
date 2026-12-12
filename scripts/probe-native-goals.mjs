@@ -214,7 +214,7 @@ try {
   process.stdout.write(JSON.stringify(result) + '\n');
 } catch (error) {
   const trace = rpcTrace.snapshot();
-  if (trace.length) process.stderr.write(`Native Goal RPC trace: ${JSON.stringify(trace)}\\n`);
+  if (trace.length) process.stderr.write(`Native Goal RPC trace: ${JSON.stringify(trace)}\n`);
   throw new Error(`${step}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 } finally {
   if (native) await native.stop();
