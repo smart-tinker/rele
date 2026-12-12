@@ -22,6 +22,20 @@ function Assert-StandaloneScratchTree([string]$Path) {
     if (Get-ChildItem -LiteralPath $full -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) { throw 'Standalone fixture trees must not contain reparse points.' }
 }
 function Quote([string]$Value) { if ($Value.Contains('"')) { throw 'Invalid fixture argument.' }; return '"' + $Value + '"' }
+function Read-InstallerPhaseReceipt([string]$Path, [string]$Nonce, [string]$Sid) {
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop)) {
+            return [pscustomobject]@{ outcome = 'missing'; receipt = $null }
+        }
+        $receipt = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return [pscustomobject]@{ outcome = 'invalid'; receipt = $null }
+    }
+    if ($null -eq $receipt -or $receipt -isnot [pscustomobject] -or $receipt.nonce -ne $Nonce -or $receipt.sid -ne $Sid -or $receipt.phase -ne 'Installer') {
+        return [pscustomobject]@{ outcome = 'invalid'; receipt = $null }
+    }
+    return [pscustomobject]@{ outcome = 'verified'; receipt = $receipt }
+}
 function Token-Elevated {
     $helper = Join-Path $FixtureRoot 'FixtureElevation.exe'
     $result = & $helper $PID ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
@@ -266,7 +280,7 @@ $FixtureRoot = Join-Path $fixtureParent ('rc-' + $Nonce.Substring(0, 8))
 if (Test-Path -LiteralPath $FixtureRoot) { throw 'Fixture directory already exists.' }
 New-Item -ItemType Directory -Path $FixtureRoot | Out-Null
 $user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesStartedAt = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
-$installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null
+$installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null; $installerReceiptOutcome = 'not-checked'
 $rdpSettingsChanged = $false; $serviceStartupChanged = $false; $serviceStarted = $false
 $operationalLogWasEnabled = $null; $operationalLogChanged = $false; $rdpClientLogWasEnabled = $null; $rdpClientLogChanged = $false
 $redirectorStartupChanged = $false; $redirectorStarted = $false
@@ -420,52 +434,55 @@ try {
         $childCompleted = $installerWaitEvidence.completed
     } else { $childCompleted = $child.WaitForExit($childDeadline) }
     if (-not $childCompleted) { throw 'Standard-user fixture child timed out.' }
-    if (Test-Path -LiteralPath $resultPath) {
-        $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-        if ($result.nonce -ne $Nonce -or $result.sid -ne $sid -or $result.phase -ne 'Installer') { throw 'Invalid standard-user installer phase receipt.' }
-        $installerCleanupConfirmed = $child.ExitCode -eq 0 -and $result.result -eq 'passed' -and $result.stage -eq 'complete'
-        $result.PSObject.Properties.Remove('nonce'); $result.PSObject.Properties.Remove('sid')
-        if ($child.ExitCode -ne 0 -or $result.selfElevated -ne $false) { $result.result = 'failed' }
-        $result | Add-Member -NotePropertyName verifiedRdpSessionId -NotePropertyValue $rdp.SessionId
-        $ownEvents = @()
+    $receiptEvidence = Read-InstallerPhaseReceipt -Path $resultPath -Nonce $Nonce -Sid $sid
+    $installerReceiptOutcome = $receiptEvidence.outcome
+    if ($installerReceiptOutcome -ne 'verified') {
+        if ($installerReceiptOutcome -eq 'missing') { throw 'The standard-user installer phase did not produce a receipt.' }
+        throw 'Invalid standard-user installer phase receipt.'
+    }
+    $result = $receiptEvidence.receipt
+    $installerCleanupConfirmed = $child.ExitCode -eq 0 -and $result.result -eq 'passed' -and $result.stage -eq 'complete'
+    $result.PSObject.Properties.Remove('nonce'); $result.PSObject.Properties.Remove('sid')
+    if ($child.ExitCode -ne 0 -or $result.selfElevated -ne $false) { $result.result = 'failed' }
+    $result | Add-Member -NotePropertyName verifiedRdpSessionId -NotePropertyValue $rdp.SessionId
+    $ownEvents = @()
+    try {
+        $ownTaskXPath = "*[EventData[Data[@Name='TaskName']='\Rele-CI-Canary-$Nonce']]"
+        foreach ($event in @(Get-WinEvent -LogName $operationalLog -FilterXPath $ownTaskXPath -MaxEvents 32 -ErrorAction Stop)) {
+            $record = @{ eventId = [int]$event.Id }
+            $xml = [xml]$event.ToXml()
+            foreach ($datum in @($xml.Event.EventData.Data)) {
+                if ([string]$datum.Name -in @('ErrorValue', 'ResultCode', 'HRESULT')) { $record[[string]$datum.Name] = [string]$datum.InnerText }
+            }
+            $ownEvents += $record
+        }
+    } catch { $result | Add-Member -NotePropertyName taskEventsErrorHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult) }
+    $result | Add-Member -NotePropertyName taskEvents -NotePropertyValue $ownEvents
+    if (@($ownEvents | Where-Object { $_.eventId -eq 332 }).Count -ne 0) {
         try {
-            $ownTaskXPath = "*[EventData[Data[@Name='TaskName']='\Rele-CI-Canary-$Nonce']]"
-            foreach ($event in @(Get-WinEvent -LogName $operationalLog -FilterXPath $ownTaskXPath -MaxEvents 32 -ErrorAction Stop)) {
-                $record = @{ eventId = [int]$event.Id }
-                $xml = [xml]$event.ToXml()
-                foreach ($datum in @($xml.Event.EventData.Data)) {
-                    if ([string]$datum.Name -in @('ErrorValue', 'ResultCode', 'HRESULT')) { $record[[string]$datum.Name] = [string]$datum.InnerText }
-                }
-                $ownEvents += $record
+            $template = [string]((Get-WinEvent -ListProvider 'Microsoft-Windows-TaskScheduler').Events | Where-Object { $_.Id -eq 332 } | Select-Object -First 1 -ExpandProperty Description)
+            $result | Add-Member -NotePropertyName event332Template -NotePropertyValue $template.Substring(0, [Math]::Min(1024, $template.Length))
+        } catch { $result | Add-Member -NotePropertyName event332TemplateErrorHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult) }
+    }
+    $timeoutReportPath = Join-Path $FixtureRoot 'reports\shared-results-actual-desktop.json'
+    if ($RunGates -and $Phase -eq 'Installer' -and $child.ExitCode -ne 0 -and (Test-Path -LiteralPath $timeoutReportPath -PathType Leaf)) {
+        try {
+            $timeoutReport = Get-Content -LiteralPath $timeoutReportPath -Raw | ConvertFrom-Json
+            if ($null -ne $timeoutReport.heldRequestTimeout) {
+                $result | Add-Member -Force -NotePropertyName heldRequestTimeout -NotePropertyValue $timeoutReport.heldRequestTimeout
             }
-        } catch { $result | Add-Member -NotePropertyName taskEventsErrorHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult) }
-        $result | Add-Member -NotePropertyName taskEvents -NotePropertyValue $ownEvents
-        if (@($ownEvents | Where-Object { $_.eventId -eq 332 }).Count -ne 0) {
-            try {
-                $template = [string]((Get-WinEvent -ListProvider 'Microsoft-Windows-TaskScheduler').Events | Where-Object { $_.Id -eq 332 } | Select-Object -First 1 -ExpandProperty Description)
-                $result | Add-Member -NotePropertyName event332Template -NotePropertyValue $template.Substring(0, [Math]::Min(1024, $template.Length))
-            } catch { $result | Add-Member -NotePropertyName event332TemplateErrorHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult) }
-        }
-        $timeoutReportPath = Join-Path $FixtureRoot 'reports\shared-results-actual-desktop.json'
-        if ($RunGates -and $Phase -eq 'Installer' -and $child.ExitCode -ne 0 -and (Test-Path -LiteralPath $timeoutReportPath -PathType Leaf)) {
-            try {
-                $timeoutReport = Get-Content -LiteralPath $timeoutReportPath -Raw | ConvertFrom-Json
-                if ($null -ne $timeoutReport.heldRequestTimeout) {
-                    $result | Add-Member -Force -NotePropertyName heldRequestTimeout -NotePropertyValue $timeoutReport.heldRequestTimeout
-                }
-                if ($null -ne $timeoutReport.afterShellCancelWaitFailure) {
-                    $result | Add-Member -Force -NotePropertyName afterShellCancelWaitFailure -NotePropertyValue $timeoutReport.afterShellCancelWaitFailure
-                }
-                if ($null -ne $timeoutReport.cancellationRequestTimeout) {
-                    $result | Add-Member -Force -NotePropertyName cancellationRequestTimeout -NotePropertyValue $timeoutReport.cancellationRequestTimeout
-                }
-            } catch {
-                $result | Add-Member -Force -NotePropertyName timeoutEvidenceReadHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult)
+            if ($null -ne $timeoutReport.afterShellCancelWaitFailure) {
+                $result | Add-Member -Force -NotePropertyName afterShellCancelWaitFailure -NotePropertyValue $timeoutReport.afterShellCancelWaitFailure
             }
+            if ($null -ne $timeoutReport.cancellationRequestTimeout) {
+                $result | Add-Member -Force -NotePropertyName cancellationRequestTimeout -NotePropertyValue $timeoutReport.cancellationRequestTimeout
+            }
+        } catch {
+            $result | Add-Member -Force -NotePropertyName timeoutEvidenceReadHResult -NotePropertyValue ('0x{0:X8}' -f $_.Exception.HResult)
         }
-        $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath -Encoding UTF8
-        Copy-Item -LiteralPath $resultPath -Destination (Join-Path $sourceRoot 'windows-standard-user-results.json')
-    } else { throw 'The standard-user installer phase did not produce a receipt.' }
+    }
+    $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath -Encoding UTF8
+    Copy-Item -LiteralPath $resultPath -Destination (Join-Path $sourceRoot 'windows-standard-user-results.json')
     if ($result.result -ne 'passed') {
         throw 'The standard-user canary or native gate failed; see the bounded fixture reports.'
     }
@@ -657,10 +674,17 @@ try {
             $childStage = 'unknown'
             if ($result.phase -eq 'Installer' -and ($result.stage -in @('token', 'interactive-token', 'owner-control', 'owner-primitive', 'native-cleanup', 'desktop-appx-registration', 'shared-actual-desktop', 'installer', 'complete') -or [string]$result.stage -match '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$')) { $childStage = [string]$result.stage }
             $parentStage = if ($parentStage -in @('shared', 'rdp-session', 'installer')) { $parentStage } else { 'unknown' }
-            $summary = [ordered]@{ stage = $parentStage; parentStage = $parentStage; childReceiptAvailable = $result.phase -eq 'Installer'; childStage = $childStage; reportAvailable = $false; sharedReportAvailable = $false }
+            $summary = [ordered]@{ stage = $parentStage; parentStage = $parentStage; childReceiptAvailable = $false; childStage = $childStage; reportAvailable = $false; sharedReportAvailable = $false }
             $summary.installerWaitOutcome = if ($installerWaitEvidence -and $installerWaitEvidence.outcome -in @('process-exited', 'deadline-expired')) { [string]$installerWaitEvidence.outcome } else { 'unknown' }
             $summary.installerReserveApplied = [bool]($installerWaitEvidence -and $installerWaitEvidence.installerReserveApplied)
             $summary.installerWaitRemainingMs = if ($installerWaitEvidence -and $installerWaitEvidence.remainingMs -is [int]) { [Math]::Max(0, [Math]::Min(11700000, [int]$installerWaitEvidence.remainingMs)) } else { 0 }
+            if ($Phase -eq 'Installer') {
+                $receiptOutcome = if ($installerReceiptOutcome -in @('not-checked', 'missing', 'invalid', 'verified')) { [string]$installerReceiptOutcome } else { 'unknown' }
+                $summary.childReceiptAvailable = $receiptOutcome -eq 'verified'
+                $summary.installerCanaryOutcome = if ($result.result -in @('passed', 'failed')) { [string]$result.result } else { 'unknown' }
+                $summary.installerReceiptOutcome = $receiptOutcome
+                $summary.installerParentPostflightOutcome = if ($receiptOutcome -ne 'verified') { 'not-reached' } elseif ($cleanupFailures.Count -ne 0) { 'failed' } elseif ($retainedSharedFixtures.Count -ne 0) { 'unconfirmed' } else { 'passed' }
+            }
             if ($result.phase -eq 'Installer' -and $result.stage -eq 'owner-control') {
                 $summary.ownerControlFailureAvailable = [bool]$ownerControlFailure.available
                 if ($ownerControlFailure.available) { $summary.ownerControlFailure = $ownerControlFailure.value }
