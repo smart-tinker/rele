@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createNativeGoalRpcTrace, readGoalAfterCreate } from './native-goal-rpc-trace.mjs';
 
 const { values } = parseArgs({ options: { executable: { type: 'string' }, directory: { type: 'string' }, 'expected-version': { type: 'string' } } });
 assert(values.executable && values.directory && values['expected-version'], 'Pass an explicit fixture executable, expected version, and fresh directory.');
@@ -75,6 +76,7 @@ provider.listen(0, '127.0.0.1'); await once(provider, 'listening');
 const port = provider.address().port;
 await writeFile(join(home, 'config.toml'), `model_provider = "fixture"\nmodel = "fixture-model"\napproval_policy = "never"\nsandbox_mode = "read-only"\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[features]\ngoals = true\n[model_providers.fixture]\nname = "Loopback fixture"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n`, { mode: 0o600 });
 
+const rpcTrace = createNativeGoalRpcTrace();
 let step = 'start';
 async function until(predicate, label, timeout = 12_000) {
   const deadline = Date.now() + timeout;
@@ -86,7 +88,10 @@ function start() {
   child.stderr.on('data', value => { stderr = (stderr + value).slice(-12_000); });
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
-    let packet; try { packet = JSON.parse(line); } catch { return; }
+    let packet; try { packet = JSON.parse(line); } catch {
+      rpcTrace.record({ phase: step, method: 'unknown', outcome: 'malformed', elapsedMs: 0 });
+      return;
+    }
     if (packet.method) {
       if (packet.id === undefined) {
         notifications.push(packet);
@@ -107,16 +112,33 @@ function start() {
       } else child.stdin.write(JSON.stringify({ id: packet.id, error: { code: -32601, message: 'Fixture does not authorize tools.' } }) + '\n');
       return;
     }
-    const waiter = pending.get(packet.id); if (!waiter) return;
+    const waiter = pending.get(packet.id);
+    if (!waiter) {
+      rpcTrace.record({ phase: step, method: 'unknown', outcome: 'unmatched', elapsedMs: 0 });
+      return;
+    }
     pending.delete(packet.id); clearTimeout(waiter.timer);
+    rpcTrace.record({ phase: waiter.phase, method: waiter.method, outcome: packet.error ? 'error' : 'matched', elapsedMs: Date.now() - waiter.startedAt });
     if (packet.error) waiter.reject(new Error(`${packet.error.code}: ${packet.error.message}`)); else waiter.resolve(packet.result);
   });
-  const call = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++sequence;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Native fixture RPC timed out: ${method}`)); }, 12_000);
-    pending.set(id, { resolve, reject, timer }); child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+  const call = (method, params = {}, callPhase = step) => new Promise((resolve, reject) => {
+    const id = ++sequence, startedAt = Date.now();
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      rpcTrace.record({ phase: callPhase, method, outcome: 'timeout', elapsedMs: Date.now() - startedAt });
+      reject(new Error(`Native fixture RPC timed out: ${method}`));
+    }, 12_000);
+    pending.set(id, { resolve, reject, timer, phase: callPhase, method, startedAt });
+    child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
   });
-  child.on('close', () => { for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Native fixture child exited.')); } pending.clear(); });
+  child.on('close', () => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      rpcTrace.record({ phase: waiter.phase, method: waiter.method, outcome: 'child-exit', elapsedMs: Date.now() - waiter.startedAt });
+      waiter.reject(new Error('Native fixture child exited.'));
+    }
+    pending.clear();
+  });
   return { child, call, async initialize() {
     const result = await call('initialize', { clientInfo: { name: 'rele_native_goal_fixture', title: 'Isolated Rele Goal fixture', version: '1' }, capabilities: { experimentalApi: true } });
     child.stdin.write(JSON.stringify({ method: 'initialized', params: {} }) + '\n'); return result;
@@ -137,7 +159,8 @@ try {
   step = 'goal/set';
   const set = await native.call('thread/goal/set', { threadId, origin: 'user', objective: 'Complete the isolated fixture Goal.', tokenBudget: 5000 });
   assert.equal(set.goal.status, 'active');
-  const read = await native.call('thread/goal/get', { threadId }); assert.deepEqual(read.goal, set.goal);
+  step = 'goal/readback-after-create';
+  const read = await readGoalAfterCreate(native.call, threadId); assert.deepEqual(read.goal, set.goal);
   await until(() => requests.length >= 1, 'first autonomous provider request');
   const started = notifications.find(event => event.method === 'turn/started' && event.params.threadId === threadId)?.params.turn.id;
   assert(started, 'Native Goal did not start an autonomous turn.');
@@ -190,6 +213,8 @@ try {
   await writeFile(join(directory, 'result.json'), JSON.stringify(result, null, 2), { mode: 0o600 });
   process.stdout.write(JSON.stringify(result) + '\n');
 } catch (error) {
+  const trace = rpcTrace.snapshot();
+  if (trace.length) process.stderr.write(`Native Goal RPC trace: ${JSON.stringify(trace)}\\n`);
   throw new Error(`${step}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 } finally {
   if (native) await native.stop();
