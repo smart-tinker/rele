@@ -678,8 +678,6 @@ test('Windows installer failure publishes bounded progress separately from share
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 
-
-
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
@@ -1121,7 +1119,7 @@ test('Windows fixture stop wait exceeds the nested owner shutdown deadline', asy
 test('Windows canary forwards only bounded timeout evidence from the failed Desktop probe', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  const start=canary.indexOf("$timeoutReportPath = Join-Path $FixtureRoot 'reports\\shared-results-actual-desktop.json'");
- const end=canary.indexOf('\n        $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath -Encoding UTF8',start);
+ const end=canary.indexOf('\n    $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath -Encoding UTF8',start);
  assert.ok(start>=0 && end>start,'failed Windows canary must read the Desktop report from its fixture directory');
  const relay=canary.slice(start,end);
  assert.match(relay,/\.heldRequestTimeout/u,'forward the probe timeout snapshot');
@@ -1134,7 +1132,7 @@ test('Windows canary forwards only bounded timeout evidence from the failed Desk
 test('Windows parent failure prints only bounded shared-gate counts and states', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  const start=canary.indexOf("$sharedDiagnosticName = 'shared-results-actual-desktop.json'");
- const end=canary.indexOf("if ($cleanupFailures.Count -ne 0)",start);
+ const end=canary.indexOf("\n    }\n    if ($cleanupFailures.Count -ne 0) { throw 'The isolated Windows canary cleanup did not complete.' }",start);
  assert.ok(start>=0 && end>start,'parent cleanup must summarize the report for the failed shared gate');
  const summary=canary.slice(start,end);
  assert.match(summary,/\[string\]\$result\.stage -match '\^shared-\(\\d\+\\\.\\d\+\\\.\\d\+\(\?:-\[0-9A-Za-z\.\]\+\)\?\)\$'/u,'select version reports only from a validated shared-gate stage');
