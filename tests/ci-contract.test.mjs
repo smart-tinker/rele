@@ -717,7 +717,7 @@ test('Windows canary summary reads the versioned .171 report and rejects uncorre
    '$ErrorActionPreference = "Stop"',
    '$RunGates = $true',
    '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
-   '$parentStage = "shared"',
+   '$parentStage = "installer"',
    '$installerWaitEvidence = $null',
    '$cleanupFailures = @(); $ownerControlFailure = @{available=$false;value=$null}',
    '$result = ConvertFrom-Json -InputObject $env:RELE_TEST_RESULT_JSON',
@@ -727,24 +727,26 @@ test('Windows canary summary reads the versioned .171 report and rejects uncorre
   for(const fixture of cases){
    await writeFile(versionedReport,JSON.stringify({
     result:'failed',codexVersion:'0.171.0-alpha.13.2',
-    checks:Object.fromEntries(Array.from({length:14},(_,index)=>['check'+index,true])),
+    checks:Object.fromEntries(Array.from({length:9},(_,index)=>['check'+index,true])),
     shellStartEvidence:fixture.input,
    }),'utf8');
    const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
     encoding:'utf8',env:{...process.env,RELE_TEST_SOURCE_ROOT:rootDir,
-     RELE_TEST_RESULT_JSON:JSON.stringify({phase:'Shared',stage:'shared-0.171.0-alpha.13.2',result:'failed',installerProgress:[]})}
+     RELE_TEST_RESULT_JSON:JSON.stringify({phase:'Installer',stage:'shared-0.171.0-alpha.13.2',result:'failed',installerProgress:[]})}
    });
    assert.equal(run.status,0,fixture.name+': '+run.stderr);
    const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
    assert.ok(output.startsWith(prefix),fixture.name+': '+output);
    const published=JSON.parse(output.slice(prefix.length));
    assert.deepEqual({
-    stage:published.stage,parentStage:published.parentStage,reportAvailable:published.reportAvailable,
-    sharedReportAvailable:published.sharedReportAvailable,result:published.result,codexVersion:published.codexVersion,
+    stage:published.stage,parentStage:published.parentStage,childReceiptAvailable:published.childReceiptAvailable,
+    childStage:published.childStage,reportAvailable:published.reportAvailable,sharedReportAvailable:published.sharedReportAvailable,
+    result:published.result,codexVersion:published.codexVersion,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
     shellStartEvidence:published.shellStartEvidence,
    },{
-    stage:'shared',parentStage:'shared',reportAvailable:true,sharedReportAvailable:true,
-    result:'failed',codexVersion:'0.171.0-alpha.13.2',shellStartEvidence:fixture.expected,
+    stage:'installer',parentStage:'installer',childReceiptAvailable:true,childStage:'shared-0.171.0-alpha.13.2',
+    reportAvailable:true,sharedReportAvailable:true,result:'failed',codexVersion:'0.171.0-alpha.13.2',checksPassed:9,checksFailed:0,
+    shellStartEvidence:fixture.expected,
    },fixture.name);
    assert.doesNotMatch(output,/PRIVATE_SHELL/u);
   }
