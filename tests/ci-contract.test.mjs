@@ -633,6 +633,10 @@ test('Windows installer failure publishes bounded progress separately from share
   await writeFile(path.join(fixtureRoot,'reports','installer-failure-results.json'),JSON.stringify({
    platform:'windows',result:'failed',failureType:'timeout',error:'PRIVATE_INSTALLER_ERROR',serviceLog:'PRIVATE_SERVICE_LOG'
   }),'utf8');
+  await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
+   result:'passed',codexVersion:'0.174.0-alpha.17',
+   checks:Object.fromEntries(Array.from({length:16},(_,index)=>['check'+index,true]))
+  }),'utf8');
   const progressCollector=canary.slice(progressStart,progressEnd);
   const attachProgress=canary.slice(attachStart,attachEnd);
   const boundedSummary=canary.slice(summaryStart,summaryEnd);
@@ -655,70 +659,94 @@ test('Windows installer failure publishes bounded progress separately from share
    boundedSummary
   ].join('\n');
   const {spawnSync}=await import('node:child_process');
-  const {spawnSync}=await import('node:child_process');
-  const sharedReportPath=path.join(sourceRoot,'shared-results-actual-desktop.json');
-  const baseEvidence={
-   requestStatus:'starting',approvalCorrelation:'missing',approvalStatus:'unknown',approvalMethod:'unknown',
-   approvalAccepted:false,providerCorrelation:'matched',providerActionsTruncated:false,
-  };
-  const shellCases=[
-   {name:'approval-only',input:{...baseEvidence,requestCorrelation:'matched',providerActions:[{action:'approval',result:'sent',callId:'PRIVATE_SHELL_CALL'}],shellActionSent:true,shellChildReady:true,requestId:'PRIVATE_SHELL_REQUEST'},
-    expected:{...baseEvidence,requestCorrelation:'matched',providerActions:[{action:'approval',result:'sent'}],shellActionSent:false,shellChildReady:false}},
-   {name:'duplicate-cancel',input:{...baseEvidence,requestCorrelation:'ambiguous',requestStatus:'unknown',approvalCorrelation:'ambiguous',providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true},
-    expected:{...baseEvidence,requestCorrelation:'ambiguous',requestStatus:'unknown',approvalCorrelation:'ambiguous',providerActions:[{action:'shell',result:'sent'}],shellActionSent:false,shellChildReady:false}},
-   {name:'missing-cancel',input:{...baseEvidence,requestCorrelation:'missing',requestStatus:'unknown',providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true},
-    expected:{...baseEvidence,requestCorrelation:'missing',requestStatus:'unknown',providerActions:[{action:'shell',result:'sent'}],shellActionSent:false,shellChildReady:false}},
-   {name:'valid-shell',input:{...baseEvidence,requestCorrelation:'matched',providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true},
-    expected:{...baseEvidence,requestCorrelation:'matched',providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true}},
-   {name:'strict-type-and-enum',input:{requestCorrelation:'MATCHED',requestStatus:17,approvalCorrelation:'MATCHED',approvalStatus:{},approvalMethod:'COMMANDEXECUTION',
-    approvalAccepted:'true',providerCorrelation:'MATCHED',providerActions:[{action:'SHELL',result:'SENT'}],providerActionsTruncated:'true',shellActionSent:'true',shellChildReady:'true'},
-    expected:{requestCorrelation:'unknown',requestStatus:'unknown',approvalCorrelation:'unknown',approvalStatus:'unknown',approvalMethod:'unknown',approvalAccepted:false,
-     providerCorrelation:'unknown',providerActions:[{action:'other',result:'other'}],providerActionsTruncated:false,shellActionSent:false,shellChildReady:false}},
+  const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+   encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot}
+  });
+  assert.equal(run.status,0,run.stderr);
+  const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
+  assert.ok(output.startsWith(prefix),output);
+  const published=JSON.parse(output.slice(prefix.length));
+  assert.deepEqual({
+   sharedResult:published.result,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
+   installerProgress:published.installerProgress,installerSmoke:published.installerSmoke,
+  },{
+   sharedResult:'passed',checksPassed:16,checksFailed:0,
+   installerProgress:progress,
+   installerSmoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
+  });
+  assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG/u);
+ } finally { await rm(rootDir,{recursive:true,force:true}); }
+});
+
+
+test('Windows canary summary reads the versioned .171 report and rejects uncorrelated shell readiness', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const summaryStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
+ const summaryEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',summaryStart);
+ assert.ok(summaryStart>=0&&summaryEnd>summaryStart,'isolate the production parent summary');
+ if(process.platform!=='win32') { t.skip('execute the production PowerShell summary block on Windows'); return; }
+ const rootDir=await mkdtemp(path.join(tmpdir(),'rele-shared-summary-'));
+ try {
+  const versionedReport=path.join(rootDir,'shared-results-0.171.0-alpha.13.2.json');
+  const common={requestStatus:'starting',approvalCorrelation:'missing',approvalStatus:'unknown',approvalMethod:'unknown',
+   approvalAccepted:false,providerCorrelation:'matched',providerActionsTruncated:false};
+  const cases=[
+   {name:'approval-only',input:{...common,requestCorrelation:'matched',providerActions:[{action:'approval',result:'sent',callId:'PRIVATE_SHELL_CALL'}],
+    shellActionSent:true,shellChildReady:true,requestId:'PRIVATE_SHELL_REQUEST'},
+    expected:{...common,requestCorrelation:'matched',providerActions:[{action:'approval',result:'sent'}],shellActionSent:false,shellChildReady:false}},
+   {name:'duplicate-cancel',input:{...common,requestCorrelation:'ambiguous',requestStatus:'unknown',approvalCorrelation:'ambiguous',
+    providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true},
+    expected:{...common,requestCorrelation:'ambiguous',requestStatus:'unknown',approvalCorrelation:'ambiguous',
+     providerActions:[{action:'shell',result:'sent'}],shellActionSent:false,shellChildReady:false}},
+   {name:'missing-cancel',input:{...common,requestCorrelation:'missing',requestStatus:'unknown',
+    providerActions:[{action:'shell',result:'sent'}],shellActionSent:true,shellChildReady:true},
+    expected:{...common,requestCorrelation:'missing',requestStatus:'unknown',
+     providerActions:[{action:'shell',result:'sent'}],shellActionSent:false,shellChildReady:false}},
+   {name:'valid-shell',input:{...common,requestCorrelation:'matched',providerActions:[{action:'shell',result:'sent'}],
+    shellActionSent:true,shellChildReady:true},
+    expected:{...common,requestCorrelation:'matched',providerActions:[{action:'shell',result:'sent'}],
+     shellActionSent:true,shellChildReady:true}},
+   {name:'strict-type-and-enum',input:{requestCorrelation:'MATCHED',requestStatus:17,approvalCorrelation:'MATCHED',
+    approvalStatus:{},approvalMethod:'COMMANDEXECUTION',approvalAccepted:'true',providerCorrelation:'MATCHED',
+    providerActions:[{action:'SHELL',result:'SENT'}],providerActionsTruncated:'true',shellActionSent:'true',shellChildReady:'true'},
+    expected:{requestCorrelation:'unknown',requestStatus:'unknown',approvalCorrelation:'unknown',approvalStatus:'unknown',
+     approvalMethod:'unknown',approvalAccepted:false,providerCorrelation:'unknown',
+     providerActions:[{action:'other',result:'other'}],providerActionsTruncated:false,shellActionSent:false,shellChildReady:false}},
   ];
-  const progressCollector=canary.slice(progressStart,progressEnd);
-  const attachProgress=canary.slice(attachStart,attachEnd);
-  const boundedSummary=canary.slice(summaryStart,summaryEnd);
   const script=[
    '$ErrorActionPreference = "Stop"',
    '$RunGates = $true',
-   '$Phase = "Installer"',
-   '$FixtureRoot = $env:RELE_TEST_FIXTURE_ROOT',
    '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
-   '$script:SharedReportNames = @("shared-results-actual-desktop.json")',
-   '$installerProgress = [Collections.Generic.List[string]]::new()',
-   progressCollector,
-   "$result = ConvertFrom-Json -InputObject '{\"phase\":\"Installer\",\"stage\":\"installer\",\"result\":\"failed\",\"selfElevated\":false}'",
-   attachProgress,
-   '$publishedResult = Join-Path $sourceRoot "windows-standard-user-results.json"',
-   '$result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $publishedResult -Encoding UTF8',
-   '$parentStage="installer"; $sharedOutcome=$null; $rdp=$null; $rdpStartedAt=$null; $rdpTransport=@{}; $rdpModeBefore=$null; $rdpModeAfter=$null',
-   '$profileCleanupFacts=@{}; $retainedSharedFixtures=@(); $installerChildStarted=$true; $installerCleanupConfirmed=$false',
-   '$cleanupFailures=@(); $ownerControlFailure=@{available=$false;value=$null}',
-   boundedSummary
+   '$parentStage = "shared"',
+   '$installerWaitEvidence = $null',
+   '$cleanupFailures = @(); $ownerControlFailure = @{available=$false;value=$null}',
+   '$result = ConvertFrom-Json -InputObject $env:RELE_TEST_RESULT_JSON',
+   canary.slice(summaryStart,summaryEnd)
   ].join('\n');
-  for(const fixture of shellCases){
-   await writeFile(sharedReportPath,JSON.stringify({
-    result:'passed',codexVersion:'0.171.0-alpha.13.2',
-    checks:Object.fromEntries(Array.from({length:16},(_,index)=>['check'+index,true])),
+  const {spawnSync}=await import('node:child_process');
+  for(const fixture of cases){
+   await writeFile(versionedReport,JSON.stringify({
+    result:'failed',codexVersion:'0.171.0-alpha.13.2',
+    checks:Object.fromEntries(Array.from({length:14},(_,index)=>['check'+index,true])),
     shellStartEvidence:fixture.input,
    }),'utf8');
    const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
-    encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot}
+    encoding:'utf8',env:{...process.env,RELE_TEST_SOURCE_ROOT:rootDir,
+     RELE_TEST_RESULT_JSON:JSON.stringify({phase:'Shared',stage:'shared-0.171.0-alpha.13.2',result:'failed',installerProgress:[]})}
    });
    assert.equal(run.status,0,fixture.name+': '+run.stderr);
    const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
    assert.ok(output.startsWith(prefix),fixture.name+': '+output);
    const published=JSON.parse(output.slice(prefix.length));
    assert.deepEqual({
-    sharedResult:published.result,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
-    installerProgress:published.installerProgress,installerSmoke:published.installerSmoke,
-    codexVersion:published.codexVersion,shellStartEvidence:published.shellStartEvidence,
+    stage:published.stage,parentStage:published.parentStage,reportAvailable:published.reportAvailable,
+    sharedReportAvailable:published.sharedReportAvailable,result:published.result,codexVersion:published.codexVersion,
+    shellStartEvidence:published.shellStartEvidence,
    },{
-    sharedResult:'passed',checksPassed:16,checksFailed:0,installerProgress:progress,
-    installerSmoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
-    codexVersion:'0.171.0-alpha.13.2',shellStartEvidence:fixture.expected,
+    stage:'shared',parentStage:'shared',reportAvailable:true,sharedReportAvailable:true,
+    result:'failed',codexVersion:'0.171.0-alpha.13.2',shellStartEvidence:fixture.expected,
    },fixture.name);
-   assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG|PRIVATE_SHELL/u);
+   assert.doesNotMatch(output,/PRIVATE_SHELL/u);
   }
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });

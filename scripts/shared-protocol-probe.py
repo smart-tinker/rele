@@ -185,25 +185,37 @@ def safe_shell_start_evidence(value):
     correlations = ('matched', 'missing', 'ambiguous', 'unknown')
     actions = ('initial', 'final', 'hold', 'shell', 'approval', 'question', 'other')
     results = ('pending', 'sent', 'disconnected', 'other')
+    request_correlation = value.get('requestCorrelation')
+    request_status = value.get('requestStatus')
+    approval_correlation = value.get('approvalCorrelation')
+    approval_status = value.get('approvalStatus')
+    approval_method = value.get('approvalMethod')
+    provider_correlation = value.get('providerCorrelation')
+    request_matched = type(request_correlation) is str and request_correlation == 'matched'
+    approval_matched = request_matched and type(approval_correlation) is str and approval_correlation == 'matched'
+    provider_matched = request_matched and type(provider_correlation) is str and provider_correlation == 'matched'
     provider_actions = []
     raw_actions = value.get('providerActions')
     if isinstance(raw_actions, list):
         for item in raw_actions[-8:]:
             if not isinstance(item, dict):
                 continue
-            if item.get('action') in actions and item.get('result') in results:
-                provider_actions.append({'action': item['action'], 'result': item['result']})
-    shell_action_sent = value.get('shellActionSent') is True and any(
-        item['action'] in ('shell', 'approval') and item['result'] == 'sent' for item in provider_actions)
+            action = item.get('action')
+            result = item.get('result')
+            if type(action) is str and action in actions and type(result) is str and result in results:
+                provider_actions.append({'action': action, 'result': result})
+    shell_action_sent = (request_matched and provider_matched and value.get('shellActionSent') is True
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
+    approval_accepted = (value.get('approvalAccepted') is True and approval_matched
+                         and type(approval_method) is str and approval_method == 'commandExecution')
     return {
-        'requestCorrelation': value.get('requestCorrelation') if value.get('requestCorrelation') in correlations else 'unknown',
-        'requestStatus': value.get('requestStatus') if value.get('requestStatus') in request_statuses else 'unknown',
-        'approvalCorrelation': value.get('approvalCorrelation') if value.get('approvalCorrelation') in correlations else 'unknown',
-        'approvalStatus': value.get('approvalStatus') if value.get('approvalStatus') in ('pending', 'answered', 'expired') else 'unknown',
-        'approvalMethod': value.get('approvalMethod') if value.get('approvalMethod') in ('commandExecution', 'other') else 'unknown',
-        'approvalAccepted': value.get('approvalAccepted') is True and value.get('approvalCorrelation') == 'matched'
-            and value.get('approvalMethod') == 'commandExecution',
-        'providerCorrelation': value.get('providerCorrelation') if value.get('providerCorrelation') in ('matched', 'missing', 'unknown') else 'unknown',
+        'requestCorrelation': request_correlation if type(request_correlation) is str and request_correlation in correlations else 'unknown',
+        'requestStatus': request_status if type(request_status) is str and request_status in request_statuses else 'unknown',
+        'approvalCorrelation': approval_correlation if type(approval_correlation) is str and approval_correlation in correlations else 'unknown',
+        'approvalStatus': approval_status if type(approval_status) is str and approval_status in ('pending', 'answered', 'expired') else 'unknown',
+        'approvalMethod': approval_method if type(approval_method) is str and approval_method in ('commandExecution', 'other') else 'unknown',
+        'approvalAccepted': approval_accepted,
+        'providerCorrelation': provider_correlation if type(provider_correlation) is str and provider_correlation in ('matched', 'missing', 'unknown') else 'unknown',
         'providerActions': provider_actions,
         'providerActionsTruncated': value.get('providerActionsTruncated') is True
             or isinstance(raw_actions, list) and len(raw_actions) > 8,
@@ -244,27 +256,27 @@ def shell_start_evidence(snapshot, provider_records, provider_trace, approval_ac
             action = trace.get('action') if isinstance(trace, dict) else None
             result = trace.get('result') if isinstance(trace, dict) else None
             provider_actions.append({
-                'action': action if action in ('initial', 'final', 'hold', 'shell', 'approval', 'question') else 'other',
-                'result': result if result in ('pending', 'sent', 'disconnected') else 'other',
+                'action': action if type(action) is str and action in ('initial', 'final', 'hold', 'shell', 'approval', 'question') else 'other',
+                'result': result if type(result) is str and result in ('pending', 'sent', 'disconnected') else 'other',
             })
         provider_correlation = 'matched' if provider_actions else 'missing'
+    shell_action_sent = (request_correlation == 'matched' and provider_correlation == 'matched'
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
     evidence = safe_shell_start_evidence({
         'requestCorrelation': request_correlation,
         'requestStatus': request_status,
         'approvalCorrelation': approval_correlation,
         'approvalStatus': approval_status,
         'approvalMethod': approval_method,
-        'approvalAccepted': approval_accepted is True and approval_correlation == 'matched'
-            and approval_method == 'commandExecution',
+        'approvalAccepted': approval_accepted is True and request_correlation == 'matched'
+            and approval_correlation == 'matched' and approval_method == 'commandExecution',
         'providerCorrelation': provider_correlation,
         'providerActions': provider_actions,
         'providerActionsTruncated': len(provider_actions) > 8,
-        'shellActionSent': any(item['action'] in ('shell', 'approval') and item['result'] == 'sent' for item in provider_actions),
-        'shellChildReady': ready_file_exists is True and any(
-            item['action'] in ('shell', 'approval') and item['result'] == 'sent' for item in provider_actions),
+        'shellActionSent': shell_action_sent,
+        'shellChildReady': ready_file_exists is True and shell_action_sent,
     })
     return request, approvals, evidence
-
 
 def public_console_report(report):
     checks = report.get('checks') if isinstance(report.get('checks'), dict) else {}

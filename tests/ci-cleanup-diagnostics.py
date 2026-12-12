@@ -887,8 +887,8 @@ class CleanupDiagnostics(unittest.TestCase):
         _, _, shell_evidence = build(
             snapshot, [cancel_record], [{'index': 999, 'action': 'approval', 'result': 'sent'}],
             approval_accepted=True, ready_file_exists=True)
-        self.assertTrue(shell_evidence['shellActionSent'])
-        self.assertTrue(shell_evidence['shellChildReady'])
+        self.assertFalse(shell_evidence['shellActionSent'], 'approval-only provider action is not a shell start')
+        self.assertFalse(shell_evidence['shellChildReady'], 'an unrelated ready file does not prove the approval action started a shell')
         direct_snapshot = {'requests': [cancel], 'approvals': []}
         _, _, direct_shell = build(direct_snapshot, [cancel_record], [{'index': 0, 'action': 'shell', 'result': 'sent'}],
             approval_accepted=False, ready_file_exists=True)
