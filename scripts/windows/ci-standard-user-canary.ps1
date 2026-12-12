@@ -28,6 +28,15 @@ function Token-Elevated {
     if ($LASTEXITCODE -ne 0) { throw 'Fixture process token could not be verified.' }
     return ($result | ConvertFrom-Json).elevated
 }
+function Test-CanaryStringFields([object]$Record, [hashtable]$Expected) {
+    if ($null -eq $Record -or $Record -isnot [pscustomobject]) { return $false }
+    foreach ($field in $Expected.Keys) {
+        $property = $Record.PSObject.Properties[$field]
+        if ($null -eq $property -or $property.Value -isnot [string] -or $property.Value -cne $Expected[$field]) { return $false }
+    }
+    return $true
+}
+
 function Read-RdpMode {
     $result = @{ fDenyTSConnections = (Get-Item -LiteralPath $terminalPath).GetValue('fDenyTSConnections', $null) }
     try {
@@ -87,7 +96,7 @@ function Remove-FixtureProfile([string]$Sid, [hashtable]$Facts) {
 if ($Mode -eq 'Child') {
     $marker = Get-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Raw | ConvertFrom-Json
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    if ($marker.nonce -ne $Nonce -or $marker.sid -ne $sid -or $marker.phase -ne $Phase -or [bool]$marker.runGates -ne $RunGates.IsPresent -or ($Phase -eq 'Shared' -and -not $RunGates)) { throw 'Standard-user fixture identity mismatch.' }
+    if (-not (Test-CanaryStringFields $marker @{ nonce = $Nonce; sid = $sid; phase = $Phase }) -or [bool]$marker.runGates -ne $RunGates.IsPresent -or ($Phase -eq 'Shared' -and -not $RunGates)) { throw 'Standard-user fixture identity mismatch.' }
     $profile = [Environment]::GetFolderPath('UserProfile')
     $system = [Environment]::GetFolderPath('System'); $windows = [IO.Directory]::GetParent($system).FullName
     foreach ($entry in @(Get-ChildItem Env:)) { Remove-Item -LiteralPath ('Env:' + $entry.Name) }
@@ -195,7 +204,7 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             $evidence.lastTaskResult = ('0x{0:X8}' -f $task.LastTaskResult)
             if (-not (Test-Path -LiteralPath $receiptPath) -or $task.LastTaskResult -ne 0) { throw ('InteractiveToken canary did not complete; LastTaskResult=' + $evidence.lastTaskResult) }
             $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-            if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.elevated -ne $false -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
+            if (-not (Test-CanaryStringFields $receipt @{ nonce = $Nonce; sid = $sid }) -or $receipt.elevated -ne $false -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
             $evidence.taskElevated = $receipt.elevated; $evidence.taskSessionId = $receipt.sessionId; $evidence.canary = 'passed'
             if ($RunGates) {
                 $evidence.stage = 'owner-control'
@@ -342,7 +351,7 @@ try {
             throw ('The standard-user shared phase did not produce a receipt; ExitCode=' + $child.ExitCode + '.')
         }
         $receipt = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-        if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.phase -ne 'Shared') { throw 'Invalid standard-user shared phase receipt.' }
+        if (-not (Test-CanaryStringFields $receipt @{ nonce = $Nonce; sid = $sid; phase = 'Shared' })) { throw 'Invalid standard-user shared phase receipt.' }
         $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
         if ($child.ExitCode -ne 0 -or $receipt.result -ne 'passed' -or $receipt.selfElevated -ne $false) { throw 'The standard-user native shared phase failed; see the bounded fixture report.' }
         $child.Dispose(); $child = $null
