@@ -13,7 +13,7 @@ const sha = 'a'.repeat(40), run = '123', attempt = '1', version = '0.1.2-rc.1';
 const candidate={repository:'owner/repo',version,commit:sha,runId:run,attempt};
 async function releaseBackend(root, candidateValue=candidate) {
  const {prepareCandidate,uploadPlatform}=await import('../scripts/ci-publish.mjs');
- const state={main:candidateValue.commit,tag:null,release:null,assets:[],bodies:new Map(),calls:[]};
+ const state={main:candidateValue.commit,tag:null,release:null,assets:[],bodies:new Map(),calls:[],notesAvailable:true};
  const api=async(route,options={})=>{
   state.calls.push({route,...options});
   if(options.upload) {
@@ -29,6 +29,7 @@ async function releaseBackend(root, candidateValue=candidate) {
   if(options.method==='PATCH') {state.release={...state.release,...options.body};if(!Object.hasOwn(options.body,'tag_name'))state.release.tag_name='untagged-caa67e6adcadbda752fc';return {...state.release};}
   assert.ok(!options.method || options.method==='GET','Deletion is forbidden');
   if(route.endsWith('/git/ref/heads/main'))return {object:{sha:state.main}};
+  if(route.includes('/contents/docs/'))return state.notesAvailable?{type:'file',size:1}:null;
   if(route.includes('/git/ref/tags/'))return state.tag;
   if(route.includes('/releases?'))return state.release?[{...state.release}]:[];
   if(route.endsWith('/releases/77'))return state.release?{...state.release}:null;
@@ -44,6 +45,8 @@ test('stable final version prepares as a non-prerelease draft through the fake A
  const stable={...candidate,version:'0.1.1'},f=await releaseBackend('/unused',stable);
  const result=await f.prepared();
  assert.equal(result.tag_name,'v0.1.1');assert.equal(result.target_commitish,sha);assert.equal(result.draft,true);assert.equal(result.prerelease,false);
+ assert.ok(result.body.includes(`https://github.com/owner/repo/blob/${sha}/docs/0.1.1.md`));
+ assert.ok(f.state.calls.some(call=>call.route===`/repos/owner/repo/contents/docs/0.1.1.md?ref=${sha}`));
  assert.equal(f.state.calls.filter(call=>call.method==='POST').length,1);
 });
 test('release package naming accepts only stable finals and immutable RC versions',()=>{
@@ -66,6 +69,19 @@ test('draft body links RC notes to the candidate version and commit',()=>fixture
  const f=await releaseBackend(root), rc=await prepareCandidate(f.api,{...candidate,version:'0.1.1-rc.20'});
  assert.ok(rc.body.includes(`https://github.com/owner/repo/blob/${sha}/docs/0.1.1-rc.20.md`));
  assert.ok(rc.body.includes(`Rele candidate ${sha}; run ${run}; attempt ${attempt}.`));
+}));
+test('draft body links RC21 notes to the exact candidate commit',()=>fixture(async root=>{
+ const rc21={...candidate,version:'0.1.1-rc.21'},f=await releaseBackend(root,rc21);
+ const result=await f.prepared();
+ assert.ok(result.body.includes(`https://github.com/owner/repo/blob/${sha}/docs/0.1.1-rc.21.md`));
+ assert.ok(f.state.calls.some(call=>call.route===`/repos/owner/repo/contents/docs/0.1.1-rc.21.md?ref=${sha}`));
+}));
+test('preparation rejects missing versioned release notes before creating a draft',()=>fixture(async root=>{
+ for(const version of ['0.1.1-rc.21','0.1.1']) {
+  const f=await releaseBackend(root,{...candidate,version});f.state.notesAvailable=false;
+  await assert.rejects(f.prepared(),/Versioned release notes are required/u);
+  assert.equal(f.state.calls.filter(call=>call.method==='POST').length,0);
+ }
 }));
 test('missing, skipped and failed required steps cannot pass', () => {
  assert.doesNotThrow(() => assertSteps({a:{outcome:'success',conclusion:'success'}}, ['a']));
@@ -183,7 +199,7 @@ test('stable version uploads and verifies exact platform assets while remaining 
  const writes=f.state.calls.slice(before).filter(call=>call.method);
  assert.deepEqual(writes.map(call=>call.method),['POST','PATCH']);
  assert.deepEqual(writes.at(-1).body,{name:'Rele 0.1.1',tag_name:'v0.1.1',draft:true,prerelease:false,
-  body:`Rele candidate ${sha}; run ${run}; attempt ${attempt}. Verification passed.\nReal Desktop and messenger acceptance is still required.`});
+  body:`Rele candidate ${sha}; run ${run}; attempt ${attempt}. Verification passed.\nRelease notes: https://github.com/owner/repo/blob/${sha}/docs/0.1.1.md\nReal Desktop and messenger acceptance is still required.`});
 },'0.1.1'));
 test('stable source, tag, version, release-kind and asset changes fail before upload or finalization',()=>fixture(async root=>{
  const stable={...candidate,version:'0.1.1'};

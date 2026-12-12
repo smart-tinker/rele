@@ -11,7 +11,7 @@ function context(value) {
  return `/repos/${value.repository}`;
 }
 function body(candidate, verified=false) {
- const notes=candidate.version==='0.1.1-rc.20'?`\nRC20 source notes: https://github.com/${candidate.repository}/blob/${candidate.commit}/docs/0.1.1-rc.20.md`:'';
+ const notes=`\nRelease notes: https://github.com/${candidate.repository}/blob/${candidate.commit}/docs/${candidate.version}.md`;
  return `Rele candidate ${candidate.commit}; run ${candidate.runId}; attempt ${candidate.attempt}. Verification ${verified?'passed':'pending'}.${notes}\nReal Desktop and messenger acceptance is still required.`;
 }
 async function currentMain(api, candidate) {
@@ -65,6 +65,8 @@ export async function prepareCandidate(api, candidate) {
   if(releases.length<100)break;
  }
  await currentMain(api,candidate);
+ const notes=await api(`${base}/contents/docs/${candidate.version}.md?ref=${candidate.commit}`);
+ assert.ok(notes?.type==='file' && Number.isSafeInteger(notes.size) && notes.size>0,'Versioned release notes are required');
  const release=await api(`${base}/releases`,{method:'POST',body:{tag_name:`v${candidate.version}`,target_commitish:candidate.commit,name:`Rele ${candidate.version} (verification pending)`,draft:true,prerelease:isPrereleaseVersion(candidate.version),body:body(candidate)}});
  return draft(release,candidate,release?.id);
 }
