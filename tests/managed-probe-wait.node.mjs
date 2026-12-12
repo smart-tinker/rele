@@ -201,3 +201,69 @@ test('closes managed bridge stdin before waiting for child exit', { timeout: 500
   assert.equal(output.status, 0, output.stderr);
   assert.deepEqual(JSON.parse(output.stdout), { outcome: 'exited', returncode: 0 });
 });
+test('uses a dedicated phase for the first post-create Goal readback', async () => {
+  const rpcTrace = await import('../scripts/native-goal-rpc-trace.mjs').catch(() => undefined);
+  assert.ok(rpcTrace?.readGoalAfterCreate, 'native Goal readback phase helper must exist');
+  const calls = [];
+  const result = await rpcTrace.readGoalAfterCreate((method, params, phase) => {
+    calls.push({ method, phase, threadId: params.threadId });
+    return Promise.resolve({ goal: { status: 'active' } });
+  }, 'synthetic-thread-id');
+  assert.deepEqual(result, { goal: { status: 'active' } });
+  assert.deepEqual(calls, [{
+    method: 'thread/goal/get',
+    phase: 'goal/readback-after-create',
+    threadId: 'synthetic-thread-id',
+  }]);
+});
+
+test('records safe native Goal RPC outcomes and elapsed buckets only', async () => {
+  const rpcTrace = await import('../scripts/native-goal-rpc-trace.mjs').catch(() => undefined);
+  assert.ok(rpcTrace?.createNativeGoalRpcTrace, 'native Goal RPC trace must exist');
+  const trace = rpcTrace.createNativeGoalRpcTrace();
+  const outcomes = [
+    ['matched', 50, 'lt-100ms'],
+    ['error', 500, 'lt-1s'],
+    ['unmatched', 1500, 'lt-12s'],
+    ['malformed', 11999, 'lt-12s'],
+    ['timeout', 12000, '12s+'],
+    ['child-exit', 20, 'lt-100ms'],
+  ];
+  for (const [outcome, elapsedMs, elapsedBucket] of outcomes) {
+    trace.record({
+      phase: 'goal/readback-after-create', method: 'thread/goal/get',
+      outcome, elapsedMs, requestId: 'TRACE_PRIVATE_SENTINEL',
+      params: 'TRACE_PRIVATE_SENTINEL', error: 'TRACE_PRIVATE_SENTINEL',
+      output: 'TRACE_PRIVATE_SENTINEL', path: 'TRACE_PRIVATE_SENTINEL',
+      profile: 'TRACE_PRIVATE_SENTINEL',
+    });
+    assert.deepEqual(trace.snapshot().at(-1), {
+      phase: 'goal/readback-after-create', method: 'thread/goal/get',
+      outcome, elapsedBucket,
+    });
+  }
+  trace.record({
+    phase: 'TRACE_PRIVATE_SENTINEL', method: 'TRACE_PRIVATE_SENTINEL',
+    outcome: 'TRACE_PRIVATE_SENTINEL', elapsedMs: 0,
+    requestId: 'TRACE_PRIVATE_SENTINEL', params: 'TRACE_PRIVATE_SENTINEL',
+  });
+  assert.deepEqual(trace.snapshot().at(-1), {
+    phase: 'unknown', method: 'unknown', outcome: 'unknown', elapsedBucket: 'lt-100ms',
+  });
+  assert.doesNotMatch(JSON.stringify(trace.snapshot()), /TRACE_PRIVATE_SENTINEL/);
+});
+
+test('caps the native Goal RPC trace at eight entries', async () => {
+  const rpcTrace = await import('../scripts/native-goal-rpc-trace.mjs').catch(() => undefined);
+  assert.ok(rpcTrace?.createNativeGoalRpcTrace, 'native Goal RPC trace must exist');
+  const trace = rpcTrace.createNativeGoalRpcTrace();
+  for (let index = 0; index < 10; index++) {
+    trace.record({
+      phase: index < 2 ? 'start' : 'goal/readback-after-create',
+      method: 'initialize', outcome: 'matched', elapsedMs: 0,
+    });
+  }
+  assert.equal(trace.snapshot().length, 8);
+  assert.equal(trace.snapshot()[0].phase, 'goal/readback-after-create');
+});
+
