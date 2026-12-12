@@ -67,7 +67,7 @@ def safe_engine_driver_stage(value):
 
 
 def safe_engine_driver_operation(value):
-    return value if value in ('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'other') else 'other'
+    return value if value in ('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'snapshot-process', 'ingest', 'other') else 'other'
 
 
 def safe_failure_location(error):
@@ -439,6 +439,10 @@ class EngineDriver:
                 operation = 'wait-approval'
             elif 'status' not in fields:
                 operation = 'wait-completion'
+        elif action == 'snapshot' and 'processId' in fields:
+            operation = 'snapshot-process'
+        elif action == 'ingest':
+            operation = 'ingest'
         try:
             return await self.read(timeout)
         except Exception as error:
