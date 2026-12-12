@@ -696,10 +696,12 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
    platform:'windows',result:'failed',failureType:'timeout',error:'PRIVATE_INSTALLER_ERROR'
   }),'utf8');
   const cases=[
-   {wait:'deadline-expired',receipt:'not-checked',postflight:'not-reached',available:false},
-   {wait:'process-exited',receipt:'missing',postflight:'not-reached',available:false},
-   {wait:'process-exited',receipt:'invalid',postflight:'not-reached',available:false},
-   {wait:'process-exited',receipt:'verified',postflight:'failed',available:true},
+   {wait:'deadline-expired',receipt:'not-checked',postflight:'not-reached',available:false,retained:true},
+   {wait:'process-exited',receipt:'missing',postflight:'not-reached',available:false,retained:false},
+   {wait:'process-exited',receipt:'invalid',postflight:'not-reached',available:false,retained:false},
+   {wait:'process-exited',receipt:'verified',postflight:'passed',available:true,retained:false},
+   {wait:'process-exited',receipt:'verified',postflight:'unconfirmed',available:true,retained:true},
+   {wait:'process-exited',receipt:'verified',postflight:'failed',available:true,retained:false,cleanupFailure:true},
   ];
   const boundedSummary=canary.slice(summaryStart,summaryEnd);
   for(const scenario of cases) {
@@ -714,15 +716,16 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
     '$installerReceiptOutcome = $env:RELE_TEST_RECEIPT',
     '$installerCleanupConfirmed = $false',
     '$parentStage="installer"; $sharedOutcome=$null; $rdp=$null; $rdpStartedAt=$null; $rdpTransport=@{}; $rdpModeBefore=$null; $rdpModeAfter=$null',
-    '$profileCleanupFacts=@{}; $retainedSharedFixtures=@("PRIVATE_FIXTURE_PATH"); $installerChildStarted=$true',
-    '$cleanupFailures=@(); $ownerControlFailure=@{available=$false;value=$null}',
+    '$profileCleanupFacts=@{}; $retainedSharedFixtures=@(); if ($env:RELE_TEST_RETAINED -eq "true") { $retainedSharedFixtures=@("PRIVATE_FIXTURE_PATH") }; $installerChildStarted=$true',
+    '$cleanupFailures=@(); if ($env:RELE_TEST_CLEANUP_FAILURE -eq "true") { $cleanupFailures+=@{step="profile";errorType="Error";hresult="0x80004005";elapsedMs=1} }; $ownerControlFailure=@{available=$false;value=$null}',
     "$result = [pscustomobject]@{ phase = 'Installer'; stage = 'installer'; result = 'failed'; selfElevated = $false }",
     boundedSummary
    ].join('\n');
    const {spawnSync}=await import('node:child_process');
    const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
     encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot,
-     RELE_TEST_WAIT:scenario.wait,RELE_TEST_RECEIPT:scenario.receipt}
+     RELE_TEST_WAIT:scenario.wait,RELE_TEST_RECEIPT:scenario.receipt,
+     RELE_TEST_RETAINED:String(scenario.retained),RELE_TEST_CLEANUP_FAILURE:String(Boolean(scenario.cleanupFailure))}
    });
    assert.equal(run.status,0,'the production summary block must finish');
    const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
