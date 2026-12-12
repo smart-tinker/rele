@@ -928,5 +928,23 @@ class CleanupDiagnostics(unittest.TestCase):
         self.assertEqual(evidence['requestCorrelation'], 'ambiguous')
         self.assertEqual(evidence['approvalCorrelation'], 'ambiguous')
 
+        cases = (
+            ('approval-only', snapshot, [cancel_record],
+             [{'index': 999, 'action': 'approval', 'result': 'sent', 'callId': 'private-approval-call'}]),
+            ('duplicate-cancel', duplicate, [cancel_record],
+             [{'index': 999, 'action': 'shell', 'result': 'sent', 'callId': 'private-duplicate-call'}]),
+            ('missing-cancel', {'requests': [other], 'approvals': [other_approval]}, [cancel_record],
+             [{'index': 999, 'action': 'shell', 'result': 'sent', 'callId': 'private-missing-call'}]),
+            ('foreign-record-with-stale-marker', {'requests': [cancel], 'approvals': []}, [other_record],
+             [{'index': 1, 'action': 'shell', 'result': 'sent', 'callId': 'private-foreign-call'}]),
+        )
+        for scenario, candidate_snapshot, candidate_records, candidate_trace in cases:
+            with self.subTest(scenario=scenario):
+                _, _, candidate = build(
+                    candidate_snapshot, candidate_records, candidate_trace,
+                    approval_accepted=False, ready_file_exists=True)
+                self.assertFalse(candidate['shellActionSent'], 'only a unique cancel request with a sent shell action is a shell start')
+                self.assertFalse(candidate['shellChildReady'], 'a ready file cannot repair missing or ambiguous request correlation')
+
 if __name__ == '__main__':
     unittest.main()
