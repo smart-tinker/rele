@@ -109,6 +109,9 @@ class CleanupDiagnostics(unittest.TestCase):
             ('wait', {'status': 'waiting_approval', 'requestId': 'PRIVATE_APPROVAL'}, 'wait-approval'),
             ('wait', {}, 'wait-completion'),
             ('cancel', {'requestId': 'PRIVATE_REQUEST'}, 'cancel'),
+            ('snapshot', {}, 'other'),
+            ('snapshot', {'processId': 4242}, 'snapshot-process'),
+            ('ingest', {'platform': 'slack', 'eventId': 'PRIVATE_EVENT', 'text': 'PRIVATE_PARAMETER'}, 'ingest'),
             ('private-dispatch-operation', {'requestId': 'PRIVATE_REQUEST', 'text': 'PRIVATE_PARAMETER'}, 'other'),
         )
 

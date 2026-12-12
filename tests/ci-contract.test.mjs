@@ -738,6 +738,10 @@ test('Windows canary forwards bounded driver operation from a versioned shared r
    cleanupErrors:[{operation:'engine.close',errorType:'AssertionError',elapsedMs:12,resource:'engine-driver-process',failureCode:null,engineDriverExitCode:null,engineDriverStage:null,failureLocation:null}],
   });
   assert.doesNotMatch(output,/PRIVATE_PRIMARY_DETAIL|PRIVATE_CLEANUP_DETAIL|PRIVATE_REQUEST/u);
+  for(const allowedOperation of ['snapshot-process','ingest']) {
+   const projected=await runSummary({...shared,engineDriverOperation:allowedOperation});
+   assert.equal(projected.published.engineDriverOperation,allowedOperation);
+  }
   for(const invalidOperation of ['private-dispatch-operation','WAIT-RUNNING']) {
    const unknown=await runSummary({...shared,engineDriverOperation:invalidOperation});
    assert.equal(unknown.published.engineDriverOperation,'other');
