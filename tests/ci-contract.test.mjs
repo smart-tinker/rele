@@ -802,8 +802,8 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 
-test('Windows installer receipt validation reports only a bounded identity result', async t => {
- const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+test('Windows installer receipt validation requires exact string identity', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const receiptStart=canary.indexOf('function Read-InstallerPhaseReceipt(');
  const receiptEnd=canary.indexOf('\nfunction ',receiptStart+1);
  assert.ok(receiptStart>=0&&receiptEnd>receiptStart,'isolate the production installer receipt validator');
@@ -813,8 +813,23 @@ test('Windows installer receipt validation reports only a bounded identity resul
  const rootDir=await mkdtemp(path.join(tmpdir(),'rele-installer-receipt-'));
  try {
   await writeFile(path.join(rootDir,'invalid.json'),'{','utf8');
-  await writeFile(path.join(rootDir,'mismatched.json'),JSON.stringify({
-   nonce:'PRIVATE_WRONG_NONCE',sid:'PRIVATE_WRONG_SID',phase:'Installer',result:'passed'
+  await writeFile(path.join(rootDir,'wrong-nonce.json'),JSON.stringify({
+   nonce:'private_expected_nonce',sid:'PRIVATE_EXPECTED_SID',phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'wrong-sid.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',sid:'private_expected_sid',phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'wrong-phase.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',sid:'PRIVATE_EXPECTED_SID',phase:'installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'nonstr-nonce.json'),JSON.stringify({
+   nonce:123,sid:'PRIVATE_EXPECTED_SID',phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'nonstr-sid.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',sid:123,phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'nonstr-phase.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',sid:'PRIVATE_EXPECTED_SID',phase:true,result:'passed'
   }),'utf8');
   await writeFile(path.join(rootDir,'verified.json'),JSON.stringify({
    nonce:'PRIVATE_EXPECTED_NONCE',sid:'PRIVATE_EXPECTED_SID',phase:'Installer',result:'passed',stage:'complete'
@@ -824,21 +839,34 @@ test('Windows installer receipt validation reports only a bounded identity resul
    '$ErrorActionPreference = "Stop"',
    reader,
    '$root = $env:RELE_TEST_RECEIPT_ROOT',
-   "$outcomes = @(",
-   " (Read-InstallerPhaseReceipt -Path (Join-Path $root 'missing.json') -Nonce 'PRIVATE_EXPECTED_NONCE' -Sid 'PRIVATE_EXPECTED_SID').outcome,",
-   " (Read-InstallerPhaseReceipt -Path (Join-Path $root 'invalid.json') -Nonce 'PRIVATE_EXPECTED_NONCE' -Sid 'PRIVATE_EXPECTED_SID').outcome,",
-   " (Read-InstallerPhaseReceipt -Path (Join-Path $root 'mismatched.json') -Nonce 'PRIVATE_EXPECTED_NONCE' -Sid 'PRIVATE_EXPECTED_SID').outcome,",
-   " (Read-InstallerPhaseReceipt -Path (Join-Path $root 'verified.json') -Nonce 'PRIVATE_EXPECTED_NONCE' -Sid 'PRIVATE_EXPECTED_SID').outcome",
-   ")",
+   'function Get-Outcome([string]$Name,[string]$Nonce,[string]$Sid) {',
+   ' try { return (Read-InstallerPhaseReceipt -Path (Join-Path $root $Name) -Nonce $Nonce -Sid $Sid).outcome } catch { return "threw" }',
+   '}',
+   '$outcomes = @(',
+   " (Get-Outcome 'missing.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'invalid.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'wrong-nonce.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'wrong-sid.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'wrong-phase.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'nonstr-nonce.json' '123' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'nonstr-sid.json' 'PRIVATE_EXPECTED_NONCE' '123'),",
+   " (Get-Outcome 'nonstr-phase.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'verified.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID')",
+   ')',
    'ConvertTo-Json -InputObject $outcomes -Compress'
   ].join('\n');
   const {spawnSync}=await import('node:child_process');
   const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
    encoding:'utf8',env:{...process.env,RELE_TEST_RECEIPT_ROOT:rootDir}
   });
-  assert.equal(run.status,0,run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout.trim()),['missing','invalid','invalid','verified']);
-  assert.doesNotMatch(run.stdout,/PRIVATE_|S-1-|nonce|sid|stage|complete/u);
+  assert.equal(run.status,0,'receipt fixture command should complete without printing receipt data');
+  let outcomes;
+  try { outcomes=JSON.parse(run.stdout.trim()); } catch { assert.fail('receipt fixture command must return bounded outcomes'); }
+  const expected=['missing','invalid','invalid','invalid','invalid','invalid','invalid','invalid','verified'];
+  assert.ok(Array.isArray(outcomes)&&JSON.stringify(outcomes)===JSON.stringify(expected),
+   'receipt identity cases must return only the expected bounded outcomes');
+  assert.ok(!/PRIVATE_|S-1-|nonce|sid|phase|installer|complete|stage/u.test(run.stdout+run.stderr),
+   'receipt contents and identity fields must not be printed');
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 test('Windows canary timeout reports bounded native RPC and driver stages', async()=>{
