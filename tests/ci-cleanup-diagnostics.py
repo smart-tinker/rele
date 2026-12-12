@@ -828,5 +828,72 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(close_after_snapshot_timeout())
 
+    def test_cancel_shell_start_diagnostics_correlate_request_approval_and_provider_action(self):
+        helpers = load_helpers(self)
+        build = helpers.get('shell_start_evidence')
+        self.assertTrue(callable(build), 'shared probe must expose request-correlated shell-start evidence')
+
+        cancel = {'id': 'private-cancel-request', 'eventId': 'cancel', 'status': 'starting'}
+        other = {'id': 'private-other-request', 'eventId': 'other', 'status': 'running'}
+        cancel_approval = {'id': 'private-cancel-approval', 'requestId': cancel['id'],
+            'method': 'item/commandExecution/requestApproval', 'status': 'pending'}
+        other_approval = {'id': 'private-other-approval', 'requestId': other['id'],
+            'method': 'item/commandExecution/requestApproval', 'status': 'pending'}
+        snapshot = {'requests': [other, cancel], 'approvals': [other_approval, cancel_approval]}
+        other_record = {'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': 'private other request'}]}]}
+        cancel_record = {'input': [{'role': 'user', 'content': [{'type': 'input_text',
+            'text': 'private cancel body shared-cancel-request'}]}]}
+        other_shell = {'index': 1, 'action': 'shell', 'result': 'sent', 'callId': 'private-call'}
+        cancel_hold = {'index': 2, 'action': 'hold', 'result': 'sent', 'callId': 'private-call'}
+
+        request, approvals, evidence = build(
+            snapshot, [other_record, cancel_record], [other_shell, cancel_hold],
+            approval_accepted=True, ready_file_exists=True)
+        self.assertEqual(request, cancel)
+        self.assertEqual(approvals, [cancel_approval])
+        self.assertEqual(evidence, {
+            'requestCorrelation': 'matched',
+            'requestStatus': 'starting',
+            'approvalCorrelation': 'matched',
+            'approvalStatus': 'pending',
+            'approvalMethod': 'commandExecution',
+            'approvalAccepted': True,
+            'providerCorrelation': 'matched',
+            'providerActions': [{'action': 'hold', 'result': 'sent'}],
+            'providerActionsTruncated': False,
+            'shellActionSent': False,
+            'shellChildReady': False,
+        }, 'the other request shell action and ready file must not be attributed to cancel')
+
+        _, _, shell_evidence = build(
+            snapshot, [cancel_record], [{'action': 'shell', 'result': 'sent'}],
+            approval_accepted=True, ready_file_exists=True)
+        self.assertTrue(shell_evidence['shellActionSent'])
+        self.assertTrue(shell_evidence['shellChildReady'])
+
+        report = helpers['public_console_report']({
+            'result': 'failed',
+            'shellStartEvidence': {
+                **shell_evidence,
+                'requestId': 'private-cancel-request',
+                'providerActions': [{'action': 'shell', 'result': 'sent',
+                    'command': 'private command', 'path': 'private/path'}],
+                'raw': 'private provider body',
+            },
+        })
+        self.assertEqual(report.get('shellStartEvidence', {}).get('providerActions'),
+            [{'action': 'shell', 'result': 'sent'}])
+        serialized = json.dumps(report)
+        for private in ('private-cancel-request', 'private-cancel-approval', 'shared-cancel-request',
+                        'private command', 'private/path', 'private provider body', 'private-call'):
+            self.assertNotIn(private, serialized)
+
+        duplicate = {'requests': [cancel, {**cancel, 'id': 'private-duplicate'}], 'approvals': [cancel_approval]}
+        request, approvals, evidence = build(
+            duplicate, [cancel_record], [cancel_hold], approval_accepted=False, ready_file_exists=False)
+        self.assertIsNone(request)
+        self.assertEqual(approvals, [])
+        self.assertEqual(evidence['requestCorrelation'], 'ambiguous')
+
 if __name__ == '__main__':
     unittest.main()
