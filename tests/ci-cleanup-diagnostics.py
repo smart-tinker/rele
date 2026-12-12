@@ -8,7 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'scripts/shared-protocol-probe.py'
-HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
+HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_operation', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
 
 
 def load_helpers(test):
@@ -149,10 +149,11 @@ class CleanupDiagnostics(unittest.TestCase):
                 for private in ('PRIVATE_', 'private-dispatch-operation', 'requestId', 'threadId'):
                     self.assertNotIn(private, serialized)
 
-            unknown = helpers['public_console_report']({
-                'result': 'failed', 'engineDriverOperation': 'private-dispatch-operation'})
-            self.assertEqual(unknown.get('engineDriverOperation'), 'other')
-            self.assertNotIn('private-dispatch-operation', json.dumps(unknown))
+            for invalid_operation in ('private-dispatch-operation', 'WAIT-RUNNING'):
+                unknown = helpers['public_console_report']({
+                    'result': 'failed', 'engineDriverOperation': invalid_operation})
+                self.assertEqual(unknown.get('engineDriverOperation'), 'other')
+                self.assertNotIn(invalid_operation, json.dumps(unknown))
 
         asyncio.run(run())
 
