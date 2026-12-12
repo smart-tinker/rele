@@ -688,8 +688,8 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
  const rootDir=await mkdtemp(path.join(tmpdir(),'rele-installer-outcomes-'));
  const fixtureRoot=path.join(rootDir,'fixture'),sourceRoot=path.join(rootDir,'published');
  try {
-  await mkdir(path.join(fixtureRoot,'reports'),{recursive:true}); await mkdir(sourceRoot,{recursive:true});
-  await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
+  await mkdir(sourceRoot,{recursive:true});
+  await writeFile(path.join(sourceRoot,'shared-results-actual-desktop.json'),JSON.stringify({
    result:'passed',codexVersion:'0.174.0-alpha.17',checks:{native:true}
   }),'utf8');
   await writeFile(path.join(sourceRoot,'installer-failure-results.json'),JSON.stringify({
