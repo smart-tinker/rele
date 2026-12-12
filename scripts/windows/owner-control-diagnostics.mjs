@@ -10,7 +10,7 @@ const phases = new Set(['preflight', 'status-missing', 'start-initial', 'status-
 const types = new Map([['AssertionError', 'assertion'], ['Error', 'error'], ['TypeError', 'type'],
   ['RangeError', 'range'], ['ReferenceError', 'reference'], ['SyntaxError', 'syntax'],
   ['TimeoutError', 'timeout'], ['AggregateError', 'aggregate']]);
-const outcomes = new Set(['codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other']);
+const outcomes = new Set(['codex-start-timeout', 'codex-start-spawn-error', 'codex-start-exit-nonzero', 'codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other']);
 const pattern = new RegExp('^RELE_CI_OWNER_CONTROL_FAILURE phase=(' + [...phases].join('|') +
   ') errorType=(' + [...new Set([...types.values(), 'other'])].join('|') + ') cleanup=(passed|unconfirmed) outcome=(' + [...outcomes].join('|') + ')$', 'u');
 
@@ -18,11 +18,18 @@ export function formatOwnerControlFailure({ phase, error, cleanupConfirmed, cont
   const safePhase = phases.has(phase) ? phase : 'unknown';
   const errorType = types.get(error?.name) || 'other';
   const recoveryCalls = controllerCalls.filter(call => call.phase === safePhase && call.command === 'codex-status');
+  const startCall = controllerCalls.filter(call => call.phase === safePhase && call.command === 'codex-start').at(-1);
   const outcome = safePhase === 'wait-task-recovery' && recoveryCalls.some(call => call.errorCode === 'ETIMEDOUT')
     ? 'codex-status-timeout'
     : safePhase === 'wait-task-recovery' && recoveryWindowExpired === true && recoveryStatusErrors > 0 &&
       recoveryStatusErrors === recoveryCalls.length && recoveryCalls.every(call => Number.isInteger(call.exitCode) && call.exitCode !== 0)
-      ? 'codex-status-exit-retries-exhausted' : 'other';
+      ? 'codex-status-exit-retries-exhausted'
+      : safePhase === 'start-initial' && startCall?.errorCode === 'ETIMEDOUT'
+        ? 'codex-start-timeout'
+        : safePhase === 'start-initial' && typeof startCall?.errorCode === 'string'
+          ? 'codex-start-spawn-error'
+          : safePhase === 'start-initial' && Number.isInteger(startCall?.exitCode) && startCall.exitCode !== 0
+            ? 'codex-start-exit-nonzero' : 'other';
   return `RELE_CI_OWNER_CONTROL_FAILURE phase=${safePhase} errorType=${errorType} cleanup=${cleanupConfirmed === true ? 'passed' : 'unconfirmed'} outcome=${outcome}`;
 }
 
