@@ -92,6 +92,28 @@ def public_failure_location(value):
     return None
 
 
+# shortcut: 4 KiB stdout envelope, revisit if the native failure JSON contract grows.
+def safe_native_start_failure(operation, exit_code, output):
+    if operation not in ('start', 'restart'):
+        return None
+    details = {}
+    if isinstance(output, (bytes, str)) and len(output) <= 4096:
+        try:
+            details = json.loads(output)
+        except (TypeError, ValueError):
+            pass
+    if not isinstance(details, dict):
+        details = {}
+    return {
+        'operation': operation,
+        'exitCode': max(-(2**31), min(2**32 - 1, exit_code))
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
+        'status': details.get('status') if details.get('status') in ('uncertain', 'refused') else 'unknown',
+        'reasonCode': details.get('reasonCode') if details.get('reasonCode') in (
+            'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+    }
+
+
 def safe_engine_driver_diagnostic(value):
     if not isinstance(value, dict):
         return None
@@ -195,6 +217,17 @@ def public_console_report(report):
     failure_code = report.get('failureCode')
     if failure_code in ('native-background-terminals-not-empty', 'native-cancellation-queue-not-empty', 'engine-driver-exited-before-response'):
         output['failureCode'] = failure_code
+    native_failure = report.get('nativeStartFailure')
+    if isinstance(native_failure, dict) and native_failure.get('operation') in ('start', 'restart'):
+        native_exit = native_failure.get('exitCode')
+        output['nativeStartFailure'] = {
+            'operation': native_failure['operation'],
+            'exitCode': max(-(2**31), min(2**32 - 1, native_exit))
+                if isinstance(native_exit, int) and not isinstance(native_exit, bool) else None,
+            'status': native_failure.get('status') if native_failure.get('status') in ('uncertain', 'refused') else 'unknown',
+            'reasonCode': native_failure.get('reasonCode') if native_failure.get('reasonCode') in (
+                'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+        }
     driver_stage = safe_engine_driver_stage(report.get('engineDriverStage'))
     if driver_stage:
         output['engineDriverStage'] = driver_stage
@@ -701,6 +734,8 @@ else { console.log(JSON.stringify(stopInstallerCodex(target))); }
             process = await spawn([str(fixture['application'] / 'Rele.exe'), 'codex-start', '--quiet',
                 '--codex-executable', str(executable), '--codex-home', env['CODEX_HOME']], env, root)
             output = await output_and_exit(process, 45)
+            if process.returncode != 0:
+                report['nativeStartFailure'] = safe_native_start_failure(operation, process.returncode, output)
             assert process.returncode == 0, (operation, errors[-10:])
             receipt = json.loads(output)
             assert receipt['status'] in ('started', 'alreadyRunning') and receipt['codexHome'] == env['CODEX_HOME']

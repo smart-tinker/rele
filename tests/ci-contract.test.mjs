@@ -797,6 +797,34 @@ test('Windows canary summary exposes bounded cleanup failure categories', async(
   'forward only allowlisted cleanup startup stages');
  assert.doesNotMatch(summary,/\.Message|\.Exception|retainedFixture|\.Path|processPid|ownerPid/u,'do not print raw errors, runner paths, or process identifiers');
 });
+test('Windows native start failure summary keeps only bounded operation, exit and child category', async()=>{
+ const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
+ const nativeStart=probe.indexOf('    async def native(env, operation):');
+ const nativeEnd=probe.indexOf('    def remember_windows_native(',nativeStart);
+ assert.ok(nativeStart>=0&&nativeEnd>nativeStart,'all native operations share one implementation');
+ const native=probe.slice(nativeStart,nativeEnd);
+ assert.match(native,/if process\.returncode != 0:\s+report\['nativeStartFailure'\] = safe_native_start_failure\(operation, process\.returncode, output\)\s+assert process\.returncode == 0/u,
+  'capture only failed Windows native starts before the existing assertion');
+ const operations=[...probe.matchAll(/await native\(env, '(start|restart|stop)'\)/gu)].map(([,operation])=>operation);
+ assert.deepEqual(operations.filter(operation=>operation==='start'||operation==='restart'),['start','start','start','start','restart'],
+  'cover every real native start/restart caller through the shared implementation');
+ const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+ const start=canary.indexOf('$summary = [ordered]@{ stage =');
+ const end=canary.indexOf("Write-Output ('Windows canary bounded diagnostic:",start);
+ const summary=canary.slice(start,end);
+ assert.match(summary,/Get-SafeNativeStartFailure -Diagnostic \$sharedDiagnostic\.nativeStartFailure/u);
+ const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
+ assert.match(helper,/function Get-SafeNativeStartFailure/u);
+ assert.doesNotMatch(summary,/\.Message|\.Exception|stdout|stderr|\.Path/u);
+ if(process.platform==='win32') {
+  const helperPath=fileURLToPath(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url)).replace(/'/gu,"''");
+  const input=JSON.stringify({operation:'restart',exitCode:23,status:'refused',reasonCode:'clients-open',message:'private child detail',path:'C:\\\\private'});
+  const script = "$ErrorActionPreference='Stop'\n. '" + helperPath + "'\n$diagnostic = ConvertFrom-Json -InputObject '" + input.replace(/'/gu,"''") + "'\nGet-SafeNativeStartFailure -Diagnostic $diagnostic | ConvertTo-Json -Compress";
+  const actual=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8'}).trim();
+  assert.deepEqual(JSON.parse(actual),{operation:'restart',exitCode:23,status:'refused',reasonCode:'clients-open'});
+  assert.doesNotMatch(actual,/private|message|path/u);
+ }
+});
 test('Windows canary forwards only allowlisted native failure codes', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  const start=canary.indexOf('$summary = [ordered]@{ stage =');
