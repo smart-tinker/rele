@@ -634,7 +634,10 @@ test('Windows installer failure publishes bounded progress separately from share
    platform:'windows',result:'failed',failureType:'timeout',error:'PRIVATE_INSTALLER_ERROR',serviceLog:'PRIVATE_SERVICE_LOG'
   }),'utf8');
   await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
-   result:'passed',codexVersion:'0.174.0-alpha.17',
+   result:'failed',codexVersion:'0.174.0-alpha.17',failureCode:'engine-driver-exited-before-response',
+   engineDriverExitCode:17,engineDriverOperation:'wait-running',requestId:'PRIVATE_REQUEST',
+   exception:'PRIVATE_PRIMARY_DETAIL',
+   cleanupErrors:[{operation:'engine.close',errorType:'AssertionError',elapsedMs:12,resource:'engine-driver-process',message:'PRIVATE_CLEANUP_DETAIL'}],
    checks:Object.fromEntries(Array.from({length:16},(_,index)=>['check'+index,true]))
   }),'utf8');
   const progressCollector=canary.slice(progressStart,progressEnd);
@@ -668,13 +671,29 @@ test('Windows installer failure publishes bounded progress separately from share
   const published=JSON.parse(output.slice(prefix.length));
   assert.deepEqual({
    sharedResult:published.result,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
+   engineDriverOperation:published.engineDriverOperation,cleanupErrors:published.cleanupErrors,
    installerProgress:published.installerProgress,installerSmoke:published.installerSmoke,
   },{
-   sharedResult:'passed',checksPassed:16,checksFailed:0,
+   sharedResult:'failed',checksPassed:16,checksFailed:0,
+   engineDriverOperation:'wait-running',
+   cleanupErrors:[{operation:'engine.close',errorType:'AssertionError',elapsedMs:12,resource:'engine-driver-process',failureCode:null,engineDriverExitCode:null,engineDriverStage:null,failureLocation:null}],
    installerProgress:progress,
    installerSmoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
   });
-  assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG/u);
+  assert.doesNotMatch(output,/PRIVATE_INSTALLER_SECRET|PRIVATE_INSTALLER_ERROR|PRIVATE_SERVICE_LOG|PRIVATE_PRIMARY_DETAIL|PRIVATE_CLEANUP_DETAIL|PRIVATE_REQUEST/u);
+  await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
+   result:'failed',codexVersion:'0.174.0-alpha.17',engineDriverOperation:'private-dispatch-operation',
+   checks:{},exception:'PRIVATE_PRIMARY_DETAIL'
+  }),'utf8');
+  const unknownRun=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+   encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot}
+  });
+  assert.equal(unknownRun.status,0,unknownRun.stderr);
+  const unknownOutput=unknownRun.stdout.trim();
+  assert.ok(unknownOutput.startsWith(prefix),unknownOutput);
+  const unknownPublished=JSON.parse(unknownOutput.slice(prefix.length));
+  assert.equal(unknownPublished.engineDriverOperation,'other');
+  assert.doesNotMatch(unknownOutput,/private-dispatch-operation|PRIVATE_PRIMARY_DETAIL/u);
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 

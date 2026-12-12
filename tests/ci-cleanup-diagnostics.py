@@ -16,7 +16,7 @@ def load_helpers(test):
     functions = [node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in HELPERS]
     missing = HELPERS - {function.name for function in functions}
     test.assertEqual(missing, set(), f'missing testable cleanup diagnostics: {sorted(missing)}')
-    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1}
+    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1, 'ENGINE_WAIT_READ_TIMEOUT_SECONDS': 1, 'ENGINE_CANCEL_READ_TIMEOUT_SECONDS': 1}
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(PROBE), 'exec'), namespace)
     return namespace
 
@@ -83,6 +83,78 @@ class CleanupDiagnostics(unittest.TestCase):
             self.assertEqual(getattr(raised.exception, 'engine_driver_exit_code', None), 23)
 
         asyncio.run(read_eof())
+
+    def test_command_eof_reports_only_bounded_operation_and_keeps_cleanup_separate(self):
+        helpers = load_helpers(self)
+
+        class Stdin:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, value):
+                self.writes.append(value)
+
+            async def drain(self):
+                return None
+
+        class Process:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_eof()
+                self.stdin = Stdin()
+                self.returncode = 17
+
+        cases = (
+            ('wait', {'status': 'running', 'threadId': 'PRIVATE_THREAD'}, 'wait-running'),
+            ('wait', {'status': 'waiting_approval', 'requestId': 'PRIVATE_APPROVAL'}, 'wait-approval'),
+            ('wait', {}, 'wait-completion'),
+            ('cancel', {'requestId': 'PRIVATE_REQUEST'}, 'cancel'),
+            ('private-dispatch-operation', {'requestId': 'PRIVATE_REQUEST', 'text': 'PRIVATE_PARAMETER'}, 'other'),
+        )
+
+        async def run():
+            for action, fields, expected_operation in cases:
+                process = Process()
+                driver = helpers['EngineDriver'](process)
+                with self.assertRaises(RuntimeError) as raised:
+                    await driver.command(action, **fields)
+                self.assertEqual(len(process.stdin.writes), 1)
+                self.assertEqual(json.loads(process.stdin.writes[0]), {'action': action, **fields})
+
+                error = raised.exception
+                cleanup_errors = []
+
+                async def fail_cleanup():
+                    raise AssertionError('PRIVATE_CLEANUP_DETAIL')
+
+                await helpers['record_cleanup_error'](
+                    cleanup_errors, 'engine.close', 'engine-driver-process', fail_cleanup, 101, 202)
+                report = helpers['public_console_report']({
+                    'result': 'failed',
+                    'failureType': helpers['safe_error_type'](error),
+                    'failureCode': helpers['safe_failure_code'](error),
+                    'engineDriverExitCode': getattr(error, 'engine_driver_exit_code', None),
+                    'engineDriverOperation': getattr(error, 'engine_driver_operation', None),
+                    'cleanupErrors': cleanup_errors,
+                    'exception': 'PRIVATE_PRIMARY_DETAIL',
+                    'requestId': 'PRIVATE_REQUEST',
+                    'threadId': 'PRIVATE_THREAD',
+                })
+                self.assertEqual(report.get('engineDriverOperation'), expected_operation)
+                self.assertEqual(report['failureCode'], 'engine-driver-exited-before-response')
+                self.assertEqual(report['engineDriverExitCode'], 17)
+                self.assertEqual(report['cleanupErrors'][0]['operation'], 'engine.close')
+                self.assertEqual(report['cleanupErrors'][0]['errorType'], 'AssertionError')
+                serialized = json.dumps(report)
+                for private in ('PRIVATE_', 'private-dispatch-operation', 'requestId', 'threadId'):
+                    self.assertNotIn(private, serialized)
+
+            unknown = helpers['public_console_report']({
+                'result': 'failed', 'engineDriverOperation': 'private-dispatch-operation'})
+            self.assertEqual(unknown.get('engineDriverOperation'), 'other')
+            self.assertNotIn('private-dispatch-operation', json.dumps(unknown))
+
+        asyncio.run(run())
 
     def test_startup_eof_reports_only_allowlisted_connect_candidate_status_and_readiness_diagnostics(self):
         helpers = load_helpers(self)
