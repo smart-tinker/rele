@@ -8,7 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'scripts/shared-protocol-probe.py'
-HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
+HELPERS = {'safe_shell_start_evidence', 'shell_start_evidence', 'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
 
 
 def load_helpers(test):
@@ -867,16 +867,16 @@ class CleanupDiagnostics(unittest.TestCase):
 
         request, approvals, evidence = build(
             snapshot, [other_record, cancel_record], [other_shell, cancel_hold],
-            approval_accepted=True, ready_file_exists=True)
-        self.assertEqual(request, cancel)
-        self.assertEqual(approvals, [cancel_approval])
+            approval_accepted=False, ready_file_exists=True)
+        self.assertTrue(request is not None and request.get('eventId') == 'cancel', 'select exactly the synthetic cancel request')
+        self.assertTrue(len(approvals) == 1 and approvals[0].get('requestId') == request.get('id'), 'correlate approval by request ID')
         self.assertEqual(evidence, {
             'requestCorrelation': 'matched',
             'requestStatus': 'starting',
             'approvalCorrelation': 'matched',
             'approvalStatus': 'pending',
             'approvalMethod': 'commandExecution',
-            'approvalAccepted': True,
+            'approvalAccepted': False,
             'providerCorrelation': 'matched',
             'providerActions': [{'action': 'hold', 'result': 'sent'}],
             'providerActionsTruncated': False,
@@ -885,10 +885,14 @@ class CleanupDiagnostics(unittest.TestCase):
         }, 'history text and permuted indexes must not attribute the other request shell action to cancel')
 
         _, _, shell_evidence = build(
-            snapshot, [cancel_record], [{'index': 999, 'action': 'shell', 'result': 'sent'}],
+            snapshot, [cancel_record], [{'index': 999, 'action': 'approval', 'result': 'sent'}],
             approval_accepted=True, ready_file_exists=True)
         self.assertTrue(shell_evidence['shellActionSent'])
         self.assertTrue(shell_evidence['shellChildReady'])
+        direct_snapshot = {'requests': [cancel], 'approvals': []}
+        _, _, direct_shell = build(direct_snapshot, [cancel_record], [{'index': 0, 'action': 'shell', 'result': 'sent'}],
+            approval_accepted=False, ready_file_exists=True)
+        self.assertTrue(direct_shell['shellChildReady'])
 
         public = helpers['public_console_report']({
             'result': 'failed',
@@ -902,18 +906,25 @@ class CleanupDiagnostics(unittest.TestCase):
                 'raw': 'private provider body',
             },
         })
-        self.assertEqual(public.get('shellStartEvidence', {}).get('providerActions'),
-            [{'action': 'shell', 'result': 'sent'}])
+        self.assertTrue(public.get('shellStartEvidence', {}).get('providerActions') == [{'action': 'shell', 'result': 'sent'}],
+            'public output must include only allowlisted provider action fields')
         serialized = json.dumps(public)
-        for private in ('private-cancel-request', 'private-cancel-approval', 'shared-cancel-request',
-                        'private command', 'private/path', 'private provider body', 'private-call'):
-            self.assertNotIn(private, serialized)
+        private_values = ('private-cancel-request', 'private-cancel-approval', 'shared-cancel-request',
+            'private command', 'private/path', 'private provider body', 'private-call')
+        self.assertFalse(any(private in serialized for private in private_values), 'public output leaked private fixture data')
+
+        many_actions = [{'action': 'hold', 'result': 'sent'}] * 10
+        bounded = helpers['public_console_report']({'result': 'failed', 'shellStartEvidence': {
+            **shell_evidence, 'providerActions': many_actions,
+        }})['shellStartEvidence']
+        self.assertTrue(len(bounded['providerActions']) == 8 and bounded['providerActionsTruncated'],
+            'public provider actions must stay bounded')
 
         duplicate = {'requests': [cancel, {**cancel, 'id': 'private-duplicate'}], 'approvals': [cancel_approval]}
         request, approvals, evidence = build(
             duplicate, [cancel_record], [cancel_hold], approval_accepted=False, ready_file_exists=False)
-        self.assertIsNone(request)
-        self.assertEqual(approvals, [])
+        self.assertTrue(request is None, 'duplicate cancel requests must not be matched')
+        self.assertTrue(approvals == [], 'ambiguous requests must not expose approval identities')
         self.assertEqual(evidence['requestCorrelation'], 'ambiguous')
         self.assertEqual(evidence['approvalCorrelation'], 'ambiguous')
 

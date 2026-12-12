@@ -701,6 +701,30 @@ try {
                             failureLocation = if ($_.failureLocation -and [string]$_.failureLocation.function -match '^[A-Za-z_][A-Za-z0-9_]{0,63}$' -and ($_.failureLocation.line -is [int] -or $_.failureLocation.line -is [long]) -and [long]$_.failureLocation.line -ge 1 -and [long]$_.failureLocation.line -le 100000) { [ordered]@{ function = [string]$_.failureLocation.function; line = [int]$_.failureLocation.line } } else { $null }
                         } })
                     }
+                    $shellEvidence = $sharedDiagnostic.shellStartEvidence
+                    if ($shellEvidence) {
+                        $shellProviderActions = @($shellEvidence.providerActions | Select-Object -Last 8 | ForEach-Object {
+                            if ($_.action -in @('initial', 'final', 'hold', 'shell', 'approval', 'question', 'other') -and
+                                $_.result -in @('pending', 'sent', 'disconnected', 'other')) {
+                                [ordered]@{ action = [string]$_.action; result = [string]$_.result }
+                            } else { [ordered]@{ action = 'other'; result = 'other' } }
+                        })
+                        $shellActionSent = ($shellEvidence.shellActionSent -eq $true) -and
+                            (@($shellProviderActions | Where-Object { $_.action -in @('shell', 'approval') -and $_.result -eq 'sent' }).Count -gt 0)
+                        $summary.shellStartEvidence = [ordered]@{
+                            requestCorrelation = if ($shellEvidence.requestCorrelation -in @('matched', 'missing', 'ambiguous', 'unknown')) { [string]$shellEvidence.requestCorrelation } else { 'unknown' }
+                            requestStatus = if ($shellEvidence.requestStatus -in @('queued', 'transcribing', 'starting', 'running', 'waiting_approval', 'completed', 'failed', 'interrupted', 'cancelled', 'uncertain', 'unknown')) { [string]$shellEvidence.requestStatus } else { 'unknown' }
+                            approvalCorrelation = if ($shellEvidence.approvalCorrelation -in @('matched', 'missing', 'ambiguous', 'unknown')) { [string]$shellEvidence.approvalCorrelation } else { 'unknown' }
+                            approvalStatus = if ($shellEvidence.approvalStatus -in @('pending', 'answered', 'expired', 'unknown')) { [string]$shellEvidence.approvalStatus } else { 'unknown' }
+                            approvalMethod = if ($shellEvidence.approvalMethod -in @('commandExecution', 'other', 'unknown')) { [string]$shellEvidence.approvalMethod } else { 'unknown' }
+                            approvalAccepted = $shellEvidence.approvalAccepted -eq $true
+                            providerCorrelation = if ($shellEvidence.providerCorrelation -in @('matched', 'missing', 'unknown')) { [string]$shellEvidence.providerCorrelation } else { 'unknown' }
+                            providerActions = $shellProviderActions
+                            providerActionsTruncated = $shellEvidence.providerActionsTruncated -eq $true
+                            shellActionSent = $shellActionSent
+                            shellChildReady = $shellActionSent -and $shellEvidence.shellChildReady -eq $true
+                        }
+                    }
                     $evidence = $sharedDiagnostic.heldRequestTimeout
                     if (-not $evidence) { $evidence = $sharedDiagnostic.afterShellCancelWaitFailure }
                     if (-not $evidence) { $evidence = $sharedDiagnostic.cancellationRequestTimeout }
