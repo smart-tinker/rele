@@ -678,6 +678,71 @@ test('Windows installer failure publishes bounded progress separately from share
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 
+
+test('Windows installer parent summary separates wait, receipt, postflight, and smoke', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const summaryStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
+ const summaryEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',summaryStart);
+ assert.ok(summaryStart>=0&&summaryEnd>summaryStart,'isolate the production Windows summary block');
+ if(process.platform!=='win32') { t.skip('execute the production installer summary on Windows'); return; }
+ const rootDir=await mkdtemp(path.join(tmpdir(),'rele-installer-outcomes-'));
+ const fixtureRoot=path.join(rootDir,'fixture'),sourceRoot=path.join(rootDir,'published');
+ try {
+  await mkdir(path.join(fixtureRoot,'reports'),{recursive:true}); await mkdir(sourceRoot,{recursive:true});
+  await writeFile(path.join(fixtureRoot,'reports','shared-results-actual-desktop.json'),JSON.stringify({
+   result:'passed',codexVersion:'0.174.0-alpha.17',checks:{native:true}
+  }),'utf8');
+  await writeFile(path.join(sourceRoot,'installer-failure-results.json'),JSON.stringify({
+   platform:'windows',result:'failed',failureType:'timeout',error:'PRIVATE_INSTALLER_ERROR'
+  }),'utf8');
+  const cases=[
+   {wait:'deadline-expired',receipt:'not-checked',postflight:'not-reached',available:false},
+   {wait:'process-exited',receipt:'missing',postflight:'not-reached',available:false},
+   {wait:'process-exited',receipt:'invalid',postflight:'not-reached',available:false},
+   {wait:'process-exited',receipt:'verified',postflight:'failed',available:true},
+  ];
+  const boundedSummary=canary.slice(summaryStart,summaryEnd);
+  for(const scenario of cases) {
+   const script=[
+    '$ErrorActionPreference = "Stop"',
+    '$RunGates = $true',
+    '$Phase = "Installer"',
+    '$FixtureRoot = $env:RELE_TEST_FIXTURE_ROOT',
+    '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
+    '$installerProgress = @("RELE_CI_STAGE=installer-same-version-upgrade-start")',
+    '$installerWaitEvidence = @{ outcome = $env:RELE_TEST_WAIT; installerReserveApplied = $false; remainingMs = 12345 }',
+    '$installerReceiptOutcome = $env:RELE_TEST_RECEIPT',
+    '$installerCleanupConfirmed = $false',
+    '$parentStage="installer"; $sharedOutcome=$null; $rdp=$null; $rdpStartedAt=$null; $rdpTransport=@{}; $rdpModeBefore=$null; $rdpModeAfter=$null',
+    '$profileCleanupFacts=@{}; $retainedSharedFixtures=@("PRIVATE_FIXTURE_PATH"); $installerChildStarted=$true',
+    '$cleanupFailures=@(); $ownerControlFailure=@{available=$false;value=$null}',
+    "$result = [pscustomobject]@{ phase = 'Installer'; stage = 'installer'; result = 'failed'; selfElevated = $false }",
+    boundedSummary
+   ].join('\n');
+   const {spawnSync}=await import('node:child_process');
+   const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+    encoding:'utf8',env:{...process.env,RELE_TEST_FIXTURE_ROOT:fixtureRoot,RELE_TEST_SOURCE_ROOT:sourceRoot,
+     RELE_TEST_WAIT:scenario.wait,RELE_TEST_RECEIPT:scenario.receipt}
+   });
+   assert.equal(run.status,0,'the production summary block must finish');
+   const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
+   assert.ok(output.startsWith(prefix),'the production summary marker must be present');
+   const summary=JSON.parse(output.slice(prefix.length));
+   assert.deepEqual({
+    sharedResult:summary.result,canaryOutcome:summary.installerCanaryOutcome,
+    wait:summary.installerWaitOutcome,receipt:summary.installerReceiptOutcome,
+    receiptAvailable:summary.childReceiptAvailable,postflight:summary.installerParentPostflightOutcome,
+    smoke:summary.installerSmoke,
+   },{
+    sharedResult:'passed',canaryOutcome:'failed',wait:scenario.wait,receipt:scenario.receipt,
+    receiptAvailable:scenario.available,postflight:scenario.postflight,
+    smoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
+   });
+   assert.doesNotMatch(output,/PRIVATE_INSTALLER_ERROR|PRIVATE_FIXTURE_PATH/u);
+  }
+ } finally { await rm(rootDir,{recursive:true,force:true}); }
+});
+
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
