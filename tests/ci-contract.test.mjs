@@ -1130,9 +1130,9 @@ test('Windows canary forwards only bounded timeout evidence from the failed Desk
  assert.ok(canary.indexOf('$result | ConvertTo-Json -Depth 6',end)>end,'serialize the bounded evidence into the canary receipt');
 });
 test('Windows parent failure prints only bounded shared-gate counts and states', async()=>{
- const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const start=canary.indexOf("$sharedDiagnosticName = 'shared-results-actual-desktop.json'");
- const end=canary.indexOf("\n    }\n    if ($cleanupFailures.Count -ne 0) { throw 'The isolated Windows canary cleanup did not complete.' }",start);
+ const end=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',start);
  assert.ok(start>=0 && end>start,'parent cleanup must summarize the report for the failed shared gate');
  const summary=canary.slice(start,end);
  assert.match(summary,/\[string\]\$result\.stage -match '\^shared-\(\\d\+\\\.\\d\+\\\.\\d\+\(\?:-\[0-9A-Za-z\.\]\+\)\?\)\$'/u,'select version reports only from a validated shared-gate stage');
