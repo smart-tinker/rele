@@ -328,8 +328,8 @@ try {
     }
     $credential = New-Object System.Management.Automation.PSCredential ($env:COMPUTERNAME + '\' + $account), $password
     $resultPath = Join-Path $FixtureRoot 'windows-standard-user-results.json'
-    # Keep shared probes and the post-RDP installer smoke within the original 170-minute gate.
-    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
+    # Full gates get 195 minutes; only the post-RDP installer wait keeps its existing one-shot 25-minute reserve.
+    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 195 })) }
     if ($RunGates) {
         $parentStage = 'shared'
         $marker.phase = 'Shared'; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8

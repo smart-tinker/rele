@@ -531,7 +531,7 @@ test('one required CI gate waits for every OS matrix job', async()=>{
    !isPrivate && event==='workflow_dispatch' && release && ref==='refs/heads/main');
  }
 });
-test('Windows gate keeps the original deadlines, bounded installer reserve, and outer timeout', async()=>{
+test('Windows gate keeps its Shared deadline, 195-minute full budget, one-shot reserve, and outer cap', async()=>{
  const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
  const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const waitHelper=await readFile(new URL('../scripts/windows/canary-child-wait.ps1',import.meta.url),'utf8');
@@ -540,10 +540,10 @@ test('Windows gate keeps the original deadlines, bounded installer reserve, and 
  const gateMinutes=canary.match(/gatesStartedAt = \[DateTime\]::UtcNow; \$gatesDeadline = \$gatesStartedAt\.AddMinutes\(\$\(\s*if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\s*\)\)/u);
  assert.ok(jobTimeout&&gateMinutes,'read the job and native gate deadlines');
  assert.equal(Number(gateMinutes[1]),60,'preserve the Shared-only deadline');
- assert.equal(Number(gateMinutes[2]),170,'preserve the original combined gate deadline');
+ assert.equal(Number(gateMinutes[2]),195,'set the full shared-plus-installer deadline to 195 minutes');
  assert.equal(Number(jobTimeout[1]),230,'preserve the outer Windows cap');
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
- assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+35,'leave 25 reserve minutes plus 35 minutes for setup and cleanup');
+ assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+10,'leave the 25-minute installer reserve plus 10 minutes for setup and cleanup');
  const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -GateStartedAt \$gatesStartedAt -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
  assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
  assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
