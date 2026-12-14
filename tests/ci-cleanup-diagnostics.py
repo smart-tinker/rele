@@ -153,7 +153,7 @@ class CleanupDiagnostics(unittest.TestCase):
             {'kind': 'windows-owner-executable', 'outcome': 'timeout'},
             {'kind': 'windows-owner-executable', 'outcome': 'path-mismatch'},
         ])
-        for private in ('private', 'path', 'message'):
+        for private in ('private/path', 'private failure'):
             self.assertNotIn(private, json.dumps(report))
 
     def test_public_report_preserves_bounded_prefilter_discovery_only(self):
