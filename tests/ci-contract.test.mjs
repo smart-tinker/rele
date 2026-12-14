@@ -543,7 +543,7 @@ test('Windows gate keeps its Shared deadline, 195-minute full budget, one-shot r
  assert.equal(Number(gateMinutes[2]),195,'set the full shared-plus-installer deadline to 195 minutes');
  assert.equal(Number(jobTimeout[1]),230,'preserve the outer Windows cap');
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
- assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+10,'leave the 25-minute installer reserve plus 10 minutes for setup and cleanup');
+ assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25,'keep the nominal full-gate deadline plus its unchanged reserve below the Windows job cap');
  const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -GateStartedAt \$gatesStartedAt -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
  assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
  assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');

@@ -155,14 +155,19 @@ try {
     }
     $wholeExitAt = $installerAt.AddMinutes(18.5)
     $wholeDeadline = $gateStartedAt.AddMinutes($gateMinutes)
-    $outerDeadline = $gateStartedAt.AddMinutes($outerMinutes)
+    # Include the maximum observed job time before and after step 18 in the outer-cap check.
+    $preStepMinutes = 9 + (20 / 60)
+    $postStepMinutes = 5 + (13 / 60)
+    $jobStartedAt = $gateStartedAt.AddMinutes(-$preStepMinutes)
+    $outerDeadline = $jobStartedAt.AddMinutes($outerMinutes)
     $wholeTimelineItems = $wholeTimeline.ToArray()
     $whole = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $wholeDeadline -ExitAt $wholeExitAt -Lines @() -Timeline $wholeTimelineItems -CallLimit ($outerMinutes * 2 + 1) -ReserveInstaller
     $wholeLines = @(Get-Content -LiteralPath $outputPath)
     Assert-True ($wholeLines -ccontains 'RELE_CI_STAGE=shared-0.177.3') 'The controlled schedule must reach the last observed version stage before the baseline deadline.'
     Assert-True ($whole.result.completed -and $whole.result.outcome -eq 'process-exited') ('The complete shared sweep and installer cleanup must finish within the ' + $outerMinutes + '-minute job cap; outcome was ' + $whole.result.outcome + '.')
     Assert-True ($whole.result.installerReserveApplied) 'The timely installer boundary must apply the existing one-time reserve.'
-    Assert-True ($whole.now -lt $outerDeadline) 'The whole sweep and installer must stay inside the unchanged outer job cap.'
+    $wholeJobCompletedAt = $whole.now.AddMinutes($postStepMinutes)
+    Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including observed pre-step and post-step time, must stay inside the unchanged outer cap.'
     Assert-True ($whole.now -le $wholeDeadline.AddMinutes(25)) 'The whole sweep must remain inside the existing one-time reserve cap.'
     $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop') +
         @($versions | ForEach-Object { 'RELE_CI_STAGE=shared-' + $_ }) +
