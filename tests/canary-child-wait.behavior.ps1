@@ -168,8 +168,10 @@ try {
     Assert-True ($wholeLines -ccontains 'RELE_CI_STAGE=shared-0.177.3') 'The controlled schedule must reach the last observed version stage before the baseline deadline.'
     Assert-True ($whole.result.completed -and $whole.result.outcome -eq 'process-exited') ('The complete shared sweep and installer cleanup must finish within the ' + $outerMinutes + '-minute job cap; outcome was ' + $whole.result.outcome + '.')
     Assert-True ($whole.result.installerReserveApplied) 'The timely installer boundary must apply the existing one-time reserve.'
-    $wholeJobCompletedAt = $whole.now.AddMinutes($postStepMinutes)
-    Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including pre-step, conservative setup, and post-step time, must stay inside the unchanged outer cap.'
+    # Round the observed parent receipt/report cleanup tail (1:43) up to 1:45; this is one-run evidence, not a universal bound.
+    $parentCleanupMinutes = 1 + (45 / 60)
+    $wholeJobCompletedAt = $whole.now.AddMinutes($parentCleanupMinutes + $postStepMinutes)
+    Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including pre-step, conservative setup, parent cleanup, and post-step time, must stay inside the unchanged outer cap.'
     Assert-True ($whole.now -le $wholeDeadline.AddMinutes(25)) 'The whole sweep must remain inside the existing one-time reserve cap.'
     $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop') +
         @($versions | ForEach-Object { 'RELE_CI_STAGE=shared-' + $_ }) +
