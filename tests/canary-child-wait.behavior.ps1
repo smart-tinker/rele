@@ -22,13 +22,16 @@ function Invoke-WaitScenario {
         $ExitAt,
         [string[]]$Lines,
         [string[]]$LinesDuringWait,
+        [object[]]$Timeline = @(),
+        [int]$CallLimit = 250,
         [switch]$EmitDuringLastWait,
         [switch]$ReserveInstaller
     )
     if ($Lines.Count -gt 0) { [IO.File]::WriteAllLines($outputPath, $Lines, [Text.Encoding]::ASCII) }
     else { [IO.File]::WriteAllText($outputPath, '') }
     $state = @{ now = $Start; gateStartedAt = $GateStartedAt; deadline = $Deadline; exitAt = $ExitAt; exited = $false; calls = 0;
-        outputPath = $outputPath; linesDuringWait = $LinesDuringWait; emitDuringLastWait = [bool]$EmitDuringLastWait; emitted = $false; firstObservedAt = $null }
+        outputPath = $outputPath; linesDuringWait = $LinesDuringWait; emitDuringLastWait = [bool]$EmitDuringLastWait; emitted = $false; firstObservedAt = $null;
+        timeline = @($Timeline); timelineIndex = 0; callLimit = $CallLimit }
     $process = New-Object PSObject
     $hasExited = { return [bool]$state.exited }.GetNewClosure()
     Add-Member -InputObject $process -MemberType ScriptProperty -Name HasExited -Value $hasExited
@@ -39,8 +42,15 @@ function Invoke-WaitScenario {
     $waitForExit = {
         param($WaitProcess, $TimeoutMs)
         $state.calls++
-        if ($state.calls -gt 250) { throw 'The wait did not honor its bounded deadline.' }
+        if ($state.calls -gt $state.callLimit) { throw 'The wait did not honor its bounded deadline.' }
         $next = $state.now.AddMilliseconds($TimeoutMs)
+        $observedThrough = $next
+        if ($null -ne $state.exitAt -and $state.exitAt -le $next) { $observedThrough = $state.exitAt }
+        while ($state.timelineIndex -lt $state.timeline.Count -and $state.timeline[$state.timelineIndex].at -le $observedThrough) {
+            $line = [string]$state.timeline[$state.timelineIndex].line
+            [IO.File]::AppendAllText([string]$state.outputPath, $line + [Environment]::NewLine, [Text.Encoding]::ASCII)
+            $state.timelineIndex++
+        }
         if ($state.emitDuringLastWait -and -not $state.emitted -and $next -ge $state.deadline) {
             [IO.File]::WriteAllLines([string]$state.outputPath, [string[]]$state.linesDuringWait, [Text.Encoding]::ASCII)
             $state.emitted = $true
@@ -98,6 +108,74 @@ try {
     Assert-True ($repeated.result.installerReserveApplied) 'The first timely marker must apply the reserve once.'
     Assert-True ($repeated.now -eq $deadline.AddMinutes(25)) 'Repeated markers must not extend beyond 195 minutes from gate start.'
     Assert-True ($repeated.calls -le 55) 'The wait must not keep extending its deadline.'
+
+    $canaryPath = Join-Path $PSScriptRoot '..\scripts\windows\ci-standard-user-canary.ps1'
+    $canarySource = [IO.File]::ReadAllText($canaryPath)
+    $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)}
+finally {
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+)
+    if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
+    $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
+    Assert-True ($versions.Count -eq 18) 'The full-sweep scenario must preserve all 18 canonical versions.'
+
+    $gateBudgetMatch = [regex]::Match($canarySource, '\$gatesDeadline\s*=\s*\$gatesStartedAt\.AddMinutes\(\$\(if\s*\(\$Phase\s*-eq\s*''Shared''\)\s*\{\s*60\s*\}\s*else\s*\{\s*(?<minutes>\d+)\s*\}\s*\)\s*\)')
+    if (-not $gateBudgetMatch.Success) { throw 'Cannot read the shared installer gate deadline.' }
+    $gateMinutes = [int]$gateBudgetMatch.Groups['minutes'].Value
+    $workflowPath = Join-Path $PSScriptRoot '..\.github\workflows\verify.yml'
+    $workflowSource = [IO.File]::ReadAllText($workflowPath)
+    $outerBudgetMatch = [regex]::Match($workflowSource, 'timeout-minutes:\s*\$\{\{\s*matrix\.os\s*==\s*''windows-2025''\s*&&\s*(?<minutes>\d+)')
+    if (-not $outerBudgetMatch.Success) { throw 'Cannot read the Windows job deadline.' }
+    $outerMinutes = [int]$outerBudgetMatch.Groups['minutes'].Value
+
+    $wholeTimeline = [Collections.Generic.List[object]]::new()
+    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(0.5); line = 'RELE_CI_STAGE=owner-control' })
+    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(7.5); line = 'RELE_CI_STAGE=shared-actual-desktop' })
+    $firstVersionAt = $gateStartedAt.AddMinutes(17)
+    $versionIntervalMinutes = 9.5
+    for ($index = 0; $index -lt $versions.Count; $index++) {
+        $versionAt = $firstVersionAt.AddMinutes($index * $versionIntervalMinutes)
+        $wholeTimeline.Add([pscustomobject]@{ at = $versionAt; line = ('RELE_CI_STAGE=shared-' + $versions[$index]) })
+    }
+    $installerAt = $firstVersionAt.AddMinutes($versions.Count * $versionIntervalMinutes)
+    foreach ($line in (Get-InstallerMarkerLines -At $installerAt)) {
+        $wholeTimeline.Add([pscustomobject]@{ at = $installerAt; line = $line })
+    }
+    foreach ($progress in @(
+        @{ offset = 0; line = 'RELE_CI_STAGE=installer-same-version-upgrade-start' },
+        @{ offset = 3; line = 'RELE_CI_STAGE=installer-same-version-upgrade-verified' },
+        @{ offset = 14; line = 'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-start' },
+        @{ offset = 15.5; line = 'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-verified' },
+        @{ offset = 16; line = 'RELE_CI_STAGE=installer-uninstall' },
+        @{ offset = 16.5; line = 'RELE_CI_STAGE=installer-uninstall-verified' },
+        @{ offset = 17; line = 'RELE_CI_STAGE=installer-reinstall' },
+        @{ offset = 17.5; line = 'RELE_CI_STAGE=installer-reinstall-ready' },
+        @{ offset = 18; line = 'RELE_CI_STAGE=installer-reinstall-owner-verified' },
+        @{ offset = 18.5; line = 'Windows installer cleanup: complete' }
+    )) {
+        $wholeTimeline.Add([pscustomobject]@{ at = $installerAt.AddMinutes($progress.offset); line = $progress.line })
+    }
+    $wholeExitAt = $installerAt.AddMinutes(18.5)
+    $wholeDeadline = $gateStartedAt.AddMinutes($gateMinutes)
+    $outerDeadline = $gateStartedAt.AddMinutes($outerMinutes)
+    $wholeTimelineItems = $wholeTimeline.ToArray()
+    $whole = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $wholeDeadline -ExitAt $wholeExitAt -Lines @() -Timeline $wholeTimelineItems -CallLimit ($outerMinutes * 2 + 1) -ReserveInstaller
+    $wholeLines = @(Get-Content -LiteralPath $outputPath)
+    Assert-True ($wholeLines -ccontains 'RELE_CI_STAGE=shared-0.177.3') 'The controlled schedule must reach the last observed version stage before the baseline deadline.'
+    Assert-True ($whole.result.completed -and $whole.result.outcome -eq 'process-exited') ('The complete shared sweep and installer cleanup must finish within the ' + $outerMinutes + '-minute job cap; outcome was ' + $whole.result.outcome + '.')
+    Assert-True ($whole.result.installerReserveApplied) 'The timely installer boundary must apply the existing one-time reserve.'
+    Assert-True ($whole.now -lt $outerDeadline) 'The whole sweep and installer must stay inside the unchanged outer job cap.'
+    Assert-True ($whole.now -le $wholeDeadline.AddMinutes(25)) 'The whole sweep must remain inside the existing one-time reserve cap.'
+    $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop') +
+        @($versions | ForEach-Object { 'RELE_CI_STAGE=shared-' + $_ }) +
+        @('RELE_CI_STAGE=installer', 'RELE_CI_STAGE=installer-same-version-upgrade-start',
+          'RELE_CI_STAGE=installer-same-version-upgrade-verified', 'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-start',
+          'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-verified', 'RELE_CI_STAGE=installer-uninstall',
+          'RELE_CI_STAGE=installer-uninstall-verified', 'RELE_CI_STAGE=installer-reinstall',
+          'RELE_CI_STAGE=installer-reinstall-ready', 'RELE_CI_STAGE=installer-reinstall-owner-verified')
+    foreach ($expected in $expectedStages) { Assert-True ($wholeLines -ccontains $expected) ('The whole-sweep timeline must retain ' + $expected + '.') }
+    Assert-True ($wholeLines -ccontains 'Windows installer cleanup: complete') 'The synthetic installer must reach cleanup before child exit.'
     Write-Output 'CANARY_WAIT_BEHAVIOR=passed'
 }
 finally {
