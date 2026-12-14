@@ -111,11 +111,7 @@ try {
 
     $canaryPath = Join-Path $PSScriptRoot '..\scripts\windows\ci-standard-user-canary.ps1'
     $canarySource = [IO.File]::ReadAllText($canaryPath)
-    $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)}
-finally {
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-}
-)
+    $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)$')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
     Assert-True ($versions.Count -eq 18) 'The full-sweep scenario must preserve all 18 canonical versions.'
@@ -130,10 +126,11 @@ finally {
     $outerMinutes = [int]$outerBudgetMatch.Groups['minutes'].Value
 
     $wholeTimeline = [Collections.Generic.List[object]]::new()
-    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(0.5); line = 'RELE_CI_STAGE=owner-control' })
-    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(7.5); line = 'RELE_CI_STAGE=shared-actual-desktop' })
-    $firstVersionAt = $gateStartedAt.AddMinutes(17)
-    $versionIntervalMinutes = 9.5
+    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(1.75); line = 'RELE_CI_STAGE=owner-control' })
+    $wholeTimeline.Add([pscustomobject]@{ at = $gateStartedAt.AddMinutes(8.75); line = 'RELE_CI_STAGE=shared-actual-desktop' })
+    $firstVersionAt = $gateStartedAt.AddMinutes(17.25)
+    # Observed version-stage starts averaged about 9m26s in the failed run.
+    $versionIntervalMinutes = 9.44
     for ($index = 0; $index -lt $versions.Count; $index++) {
         $versionAt = $firstVersionAt.AddMinutes($index * $versionIntervalMinutes)
         $wholeTimeline.Add([pscustomobject]@{ at = $versionAt; line = ('RELE_CI_STAGE=shared-' + $versions[$index]) })
