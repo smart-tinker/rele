@@ -142,6 +142,10 @@ def safe_engine_driver_diagnostic(value):
         return {'kind': 'windows-owner-status', 'outcome': outcome}
     if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):
         return {'kind': 'windows-owner-readiness', 'outcome': outcome}
+    if kind == 'windows-owner-executable' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'invalid-output',
+            'path-resolution-error', 'path-mismatch', 'other'):
+        return {'kind': 'windows-owner-executable', 'outcome': outcome}
     return None
 
 

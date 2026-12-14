@@ -8,6 +8,8 @@ function Get-SafeEngineDriverDiagnostics {
     $results = @('native-entrypoint-rejected', 'candidate-resolution-failed', 'shared-cli-unavailable',
         'shared-cli-unverified', 'shared-desktop-package-invalid')
     $discoveryResults = @('supported-version', 'unsupported-version', 'version-unconfirmed')
+    $ownerExecutableOutcomes = @('timeout', 'output-limit', 'spawn-error', 'nonzero-exit',
+        'invalid-output', 'path-resolution-error', 'path-mismatch', 'other')
     $safe = [Collections.Generic.List[object]]::new()
     foreach ($diagnostic in @($Diagnostics | Select-Object -Last 4)) {
         if ($diagnostic.kind -eq 'codex-connect-error') {
@@ -44,6 +46,9 @@ function Get-SafeEngineDriverDiagnostics {
         } elseif ($diagnostic.kind -ceq 'windows-owner-readiness' -and $diagnostic.outcome -is [string] -and
             $diagnostic.outcome -cin @('listener-not-ready')) {
             $safe.Add([ordered]@{ kind = 'windows-owner-readiness'; outcome = [string]$diagnostic.outcome })
+        } elseif ($diagnostic.kind -ceq 'windows-owner-executable' -and $diagnostic.outcome -is [string] -and
+            $diagnostic.outcome -cin $ownerExecutableOutcomes) {
+            $safe.Add([ordered]@{ kind = 'windows-owner-executable'; outcome = [string]$diagnostic.outcome })
         }
     }
     return $safe.ToArray()
