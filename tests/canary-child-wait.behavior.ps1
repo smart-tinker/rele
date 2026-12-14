@@ -155,10 +155,12 @@ try {
     }
     $wholeExitAt = $installerAt.AddMinutes(18.5)
     $wholeDeadline = $gateStartedAt.AddMinutes($gateMinutes)
-    # Include the maximum observed job time before and after step 18 in the outer-cap check.
+    # Count observed job-to-step18 and the full step18-to-first-marker gap before gate start.
     $preStepMinutes = 9 + (20 / 60)
+    $step18SetupMinutes = 1 + (45 / 60)
     $postStepMinutes = 5 + (13 / 60)
-    $jobStartedAt = $gateStartedAt.AddMinutes(-$preStepMinutes)
+    # Gate start precedes the first marker; treating its full observed gap as setup is conservative.
+    $jobStartedAt = $gateStartedAt.AddMinutes(-($preStepMinutes + $step18SetupMinutes))
     $outerDeadline = $jobStartedAt.AddMinutes($outerMinutes)
     $wholeTimelineItems = $wholeTimeline.ToArray()
     $whole = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $wholeDeadline -ExitAt $wholeExitAt -Lines @() -Timeline $wholeTimelineItems -CallLimit ($outerMinutes * 2 + 1) -ReserveInstaller
@@ -167,7 +169,7 @@ try {
     Assert-True ($whole.result.completed -and $whole.result.outcome -eq 'process-exited') ('The complete shared sweep and installer cleanup must finish within the ' + $outerMinutes + '-minute job cap; outcome was ' + $whole.result.outcome + '.')
     Assert-True ($whole.result.installerReserveApplied) 'The timely installer boundary must apply the existing one-time reserve.'
     $wholeJobCompletedAt = $whole.now.AddMinutes($postStepMinutes)
-    Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including observed pre-step and post-step time, must stay inside the unchanged outer cap.'
+    Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including pre-step, conservative setup, and post-step time, must stay inside the unchanged outer cap.'
     Assert-True ($whole.now -le $wholeDeadline.AddMinutes(25)) 'The whole sweep must remain inside the existing one-time reserve cap.'
     $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop') +
         @($versions | ForEach-Object { 'RELE_CI_STAGE=shared-' + $_ }) +
