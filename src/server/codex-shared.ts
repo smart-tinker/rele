@@ -14,7 +14,7 @@ import { defaultDataDirectory, isLocalCodexHome, isLocalSocketPath } from './con
 import { compareCodexInstallations, discoverCodex } from './codex-discovery.js';
 import { codexEnvironment, environmentValue, resolveCodexLaunch, type CodexLaunch } from './codex-launch.js';
 
-const windowsOwnerExecutableOutcomes = ['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'invalid-output', 'path-resolution-error', 'path-mismatch', 'other'] as const;
+const windowsOwnerExecutableOutcomes = ['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version', 'path-resolution-error', 'path-mismatch', 'other'] as const;
 type WindowsOwnerExecutableOutcome = typeof windowsOwnerExecutableOutcomes[number];
 
 export class SharedCodexError extends Error {
@@ -22,6 +22,11 @@ export class SharedCodexError extends Error {
 }
 
 interface CommandResult { stdout: string; code: number | null }
+function versionCheckOutcome(code: number | null, version: string | undefined): WindowsOwnerExecutableOutcome {
+  if (code === null) return 'exit-unconfirmed';
+  if (code !== 0) return 'nonzero-exit';
+  return version ? 'unsupported-version' : 'invalid-output';
+}
 type WindowsSharedProbeStage =
   | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
   | 'windows-package-preparation' | 'windows-package-verification' | 'windows-version-command'
@@ -293,7 +298,7 @@ export async function prepareDesktopCodexPackage(executable: string, options: Sh
     const entry = sources.find(item => item.destination === 'bin/codex.exe')!;
     const cli = await (options.run ?? runSharedCommand)(entry.source, ['--version'], Math.min(options.timeoutMs ?? 15_000, 4_000), env);
     const version = cli.stdout.trim().match(/^codex(?:-cli)?\s+(\S+)(?:\s|$)/iu)?.[1];
-    if (cli.code !== 0 || !version || !SUPPORTED_CODEX_VERSIONS.includes(version)) throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', cli.code !== 0 ? 'nonzero-exit' : 'invalid-output');
+    if (cli.code !== 0 || !version || !SUPPORTED_CODEX_VERSIONS.includes(version)) throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', versionCheckOutcome(cli.code, version));
     if (canonical && metadata.version !== version) throw invalid();
     const sourceStat = await stat(entry.source);
     const manifest = JSON.stringify({ ...metadata, version, sourceExecutable: entry.source, sourceSelection, sourceIdentity: sourceIdentity(sourceStat), files: sources.map(({ destination, digest }) => ({ path: destination, sha256: digest })) });
@@ -370,7 +375,7 @@ export async function resolveSharedCodexExecutable(target: CodexConnectionTarget
         catch (error) { if (!(error instanceof SharedCodexError)) throw error; }
       }
     }
-    throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', cli.code !== 0 ? 'nonzero-exit' : 'invalid-output');
+    throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', versionCheckOutcome(cli.code, version));
   }
   return launch.executable;
 }

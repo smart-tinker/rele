@@ -8,7 +8,7 @@ function Get-SafeEngineDriverDiagnostics {
     $results = @('native-entrypoint-rejected', 'candidate-resolution-failed', 'shared-cli-unavailable',
         'shared-cli-unverified', 'shared-desktop-package-invalid')
     $discoveryResults = @('supported-version', 'unsupported-version', 'version-unconfirmed')
-    $ownerExecutableOutcomes = @('timeout', 'output-limit', 'spawn-error', 'nonzero-exit',
+    $ownerExecutableOutcomes = @('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'unsupported-version',
         'invalid-output', 'path-resolution-error', 'path-mismatch', 'other')
     $safe = [Collections.Generic.List[object]]::new()
     foreach ($diagnostic in @($Diagnostics | Select-Object -Last 4)) {
