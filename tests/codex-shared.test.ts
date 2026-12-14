@@ -133,6 +133,34 @@ describe('Windows direct shared Codex', () => {
     } finally { output.mockRestore(); }
   });
 
+  it('reports a bounded owner-executable nonzero exit without subprocess output', async () => {
+    const f = await windowsFixture(), privateMarker = 'private-owner-executable-output';
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    const original = f.run.getMockImplementation()!;
+    let ownerStarted = false;
+    f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+      if (args[0] === 'codex-start') ownerStarted = true;
+      if (ownerStarted && args.at(-1) === '--version') return { code: 17, stdout: privateMarker };
+      return original(command, args, timeoutMs, env);
+    });
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory))
+        .rejects.toMatchObject({ code: 'shared-cli-unverified' });
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      const stages = rows.map(row => row.probeStage).filter(Boolean);
+      expect(stages).toContain('windows-owner-executable');
+      expect(stages).not.toContain('windows-socket-verification');
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-owner-executable', outcome: 'nonzero-exit' },
+      ]);
+      expect(JSON.stringify(rows)).not.toContain(privateMarker);
+    } finally { output.mockRestore(); }
+  });
+
   it('separates a valid owner status from a missing listener outcome', async () => {
     const f = await windowsFixture();
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
