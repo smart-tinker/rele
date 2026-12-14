@@ -554,6 +554,39 @@ test('Windows gate keeps the original deadlines, bounded installer reserve, and 
  const smoke=canary.indexOf('smoke-windows-installer.mjs',installerStamp);
  assert.ok(stage>=0&&stage<installerStamp&&installerStamp<smoke,'emit the bounded installer start stamp at the smoke boundary');
 });
+test('Windows step16 subcommands emit bounded outcome categories', {
+ skip: process.platform !== 'win32'
+},()=>{
+ const helperPath=fileURLToPath(new URL('../scripts/windows/ci-desktop-subcommand.ps1',import.meta.url)).replace(/'/gu,"''");
+ const script=[
+  ". '" + helperPath + "'",
+  "$package = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -Command { Write-Output '{\"result\":\"passed\",\"backendVersion\":\"0.177.4\",\"backendExecuted\":true,\"backendExitCode\":0,\"nativeGatePrepared\":true,\"sha256\":\"SYNTHETIC_HASH\",\"path\":\"SYNTHETIC_PATH\"}'; $global:LASTEXITCODE=0 }",
+  "$owner = Invoke-ReleCiDesktopSubcommand -Subcommand 'owner-smoke' -Command { Write-Output 'SYNTHETIC_RAW_STDOUT'; Write-Error 'SYNTHETIC_RAW_ERROR'; $global:LASTEXITCODE=17 }",
+  "$tools = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-tools-pipe' -Command { throw 'SYNTHETIC_RAW_EXCEPTION' }",
+  "$unknown = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -Command { Write-Output '{\"result\":\"passed\",\"backendVersion\":\"SYNTHETIC_PRIVATE_VERSION\",\"sha256\":\"SYNTHETIC_HASH\",\"path\":\"SYNTHETIC_PATH\"}'; $global:LASTEXITCODE=0 }",
+  "Write-Output ('RETURN_CODES=' + $package + ',' + $owner + ',' + $tools + ',' + $unknown)"
+ ].join('\n');
+ const output=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',script],{encoding:'utf8',timeout:15000});
+ assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-package-probe outcome=started/u);
+ assert.match(output,/RELE_CI_STEP16_PROBE result=passed backendVersion=0\.177\.4 backendExecuted=true backendExit=zero nativeGatePrepared=true/u);
+ assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-package-probe outcome=passed/u);
+ assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=owner-smoke outcome=nonzero-exit/u);
+ assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-tools-pipe outcome=exception/u);
+ assert.match(output,/RELE_CI_STEP16_PROBE result=passed backendVersion=unconfirmed backendExecuted=unknown backendExit=unknown nativeGatePrepared=unknown/u);
+ assert.match(output,/RETURN_CODES=0,17,1,0/u);
+ assert.doesNotMatch(output,/SYNTHETIC_(?:HASH|PATH|RAW|ERROR|EXCEPTION|PRIVATE)/u);
+});
+test('Windows step16 routes each command through the bounded reporter in order', async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Prepare the signed Desktop backend and verify the noninteractive owner primitive');
+ const end=workflow.indexOf('      - name: Provision the signed Desktop package',start);
+ assert.ok(start>=0&&end>start,'isolate the Windows step16 command block');
+ const block=workflow.slice(start,end);
+ const calls=[...block.matchAll(/Invoke-ReleCiDesktopSubcommand -Subcommand '([^']+)'/gu)].map(match=>match[1]);
+ assert.deepEqual(calls,['desktop-package-probe','owner-smoke','desktop-tools-pipe']);
+ assert.equal([...block.matchAll(/if \(\$exitCode -ne 0\) \{ exit \$exitCode \}/gu)].length,3,
+  'preserve stop-on-first-failure behavior after each subcommand');
+});
 test('Windows canary wait applies the timestamped installer reserve through the real helper', {
  skip: process.platform !== 'win32'
 },()=>{
