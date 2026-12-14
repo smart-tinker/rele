@@ -22,10 +22,11 @@ export class SharedCodexError extends Error {
 }
 
 interface CommandResult { stdout: string; code: number | null }
+const codexVersionToken = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 function versionCheckOutcome(code: number | null, version: string | undefined): WindowsOwnerExecutableOutcome {
   if (code === null) return 'exit-unconfirmed';
   if (code !== 0) return 'nonzero-exit';
-  return version ? 'unsupported-version' : 'invalid-output';
+  return version && codexVersionToken.test(version) ? 'unsupported-version' : 'invalid-output';
 }
 type WindowsSharedProbeStage =
   | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
