@@ -111,7 +111,7 @@ try {
 
     $canaryPath = Join-Path $PSScriptRoot '..\scripts\windows\ci-standard-user-canary.ps1'
     $canarySource = [IO.File]::ReadAllText($canaryPath)
-    $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)$')
+    $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
     Assert-True ($versions.Count -eq 18) 'The full-sweep scenario must preserve all 18 canonical versions.'
