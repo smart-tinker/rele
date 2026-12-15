@@ -571,10 +571,11 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       }
     }
     if (path.basename(executable).toLowerCase() !== 'codex.exe') throw new SharedCodexError('Общему Windows Codex нужен штатный codex.exe из установленного Desktop.', 'shared-cli-unverified');
-    const deadline = Date.now() + timeoutMs;
+    // The start command can wait for the lock and two sequential 15s owner transitions.
+    const ownerStartTimeoutMs = 50_000;
     reportWindowsSharedProbeStage(env, 'windows-owner-start');
     const result = await run(path.join(installationDirectory, 'Rele.exe'), ['codex-start', '--quiet', '--codex-executable', executable, '--codex-home', home,
-      '--preserve-active'], timeoutMs, env).catch(error => {
+      '--preserve-active'], ownerStartTimeoutMs, env).catch(error => {
       const outcome = error instanceof SharedCodexError && ['timeout', 'output-limit', 'spawn-error'].includes(error.diagnosticOutcome ?? '')
         ? error.diagnosticOutcome as 'timeout' | 'output-limit' | 'spawn-error' : 'other';
       reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome });
@@ -603,6 +604,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-executable', outcome: reportedOutcome });
       throw error;
     }
+    const deadline = Date.now() + timeoutMs;
     reportWindowsSharedProbeStage(env, 'windows-socket-verification');
     for (;;) {
       try {

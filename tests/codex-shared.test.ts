@@ -543,7 +543,7 @@ describe('Windows direct shared Codex', () => {
     const f = await windowsFixture(), before = structuredClone(f.target);
     expect(await ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).toEqual({ ...f.target, transport: 'websocket', executable: f.receipt.executable, endpoint: f.receipt.endpoint });
     expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start')).toEqual([[path.join(f.installationDirectory, 'Rele.exe'),
-      ['codex-start', '--quiet', '--codex-executable', f.receipt.executable, '--codex-home', f.home, '--preserve-active'], 15_000,
+      ['codex-start', '--quiet', '--codex-executable', f.receipt.executable, '--codex-home', f.home, '--preserve-active'], 50_000,
       expect.objectContaining({ CODEX_HOME: f.home, RELE_TEST_MARKER: 'preserved' })]]);
     expect(f.calls).toEqual(['initialize', 'initialized', 'server/diagnostics']);
     expect((await readdir(f.env.RELE_DATA_DIR)).sort()).toEqual(['codex-desktop-packages', 'codex-websocket-owners']);
