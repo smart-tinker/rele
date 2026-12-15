@@ -97,6 +97,18 @@ async function windowsFixture() {
 }
 
 describe('Windows direct shared Codex', () => {
+  it('marks early profile resolution failure without exposing the profile', async () => {
+    const f = await fixture(), privateProfile = 'private-relative-profile';
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex({ ...f.target, codexHome: privateProfile }, f.options, f.home)).rejects.toThrow();
+      const emitted = output.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(emitted).toBe('{"probeStage":"windows-profile-resolution"}\n');
+      expect(emitted).not.toContain(privateProfile);
+    } finally { output.mockRestore(); }
+  });
+
   it('reports bounded stages while resolving the installed Desktop owner', async () => {
     const f = await windowsFixture();
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
