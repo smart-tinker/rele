@@ -145,6 +145,32 @@ describe('Windows direct shared Codex', () => {
     } finally { output.mockRestore(); }
   });
 
+  it.each(['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'] as const)(
+    'reports only the bounded owner-start outcome %s', async outcome => {
+      const f = await windowsFixture(), privateMarker = 'private-owner-start-output';
+      Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+      const original = f.run.getMockImplementation()!;
+      f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+        if (args[0] !== 'codex-start') return original(command, args, timeoutMs, env);
+        if (outcome === 'timeout' || outcome === 'output-limit' || outcome === 'spawn-error') {
+          throw new SharedCodexError(privateMarker, outcome === 'spawn-error' ? 'shared-cli-unavailable' : 'shared-daemon-unavailable', outcome);
+        }
+        if (outcome === 'other') throw new Error(privateMarker);
+        return { code: outcome === 'nonzero-exit' ? 17 : outcome === 'exit-unconfirmed' ? null : 0,
+          stdout: outcome === 'invalid-receipt' ? privateMarker : '{}' };
+      });
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+        const rows = output.mock.calls.flatMap(([chunk]) => {
+          if (typeof chunk !== 'string') return [];
+          try { return [JSON.parse(chunk)]; } catch { return []; }
+        });
+        expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([{ kind: 'windows-owner-start', outcome }]);
+        expect(JSON.stringify(rows)).not.toContain(privateMarker);
+      } finally { output.mockRestore(); }
+    });
+
   it('reports a bounded owner-executable nonzero exit without subprocess output', async () => {
     const f = await windowsFixture(), privateMarker = 'private-owner-executable-output';
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
