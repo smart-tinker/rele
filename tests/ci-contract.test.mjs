@@ -995,7 +995,7 @@ test('explicit Windows diagnostics reach only the isolated Rele driver', async()
  const childStart=canary.indexOf("if ($Mode -eq 'Child') {"),parentMarker=canary.indexOf('$marker = @{ nonce = $Nonce',childStart);
  assert.ok(childStart>=0 && parentMarker>childStart,'standard-user canary must define child and parent marker paths');
  const child=canary.slice(childStart,parentMarker),parent=canary.slice(parentMarker);
- assert.match(parent,/sharedDiagnostics = \[bool\]\(\$RunGates\.IsPresent -and \$DesktopBundle -and \$env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'\)/u,'serialize diagnostics only for an explicit signed Desktop gate');
+ assert.ok(parent.includes("$RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env.RELE_CI_SHARED_DIAGNOSTICS -eq '1'"),'serialize diagnostics only for explicit Desktop or shared shard gates');
  assert.match(child,/foreach \(\$entry in @\(Get-ChildItem Env:\)\) \{ Remove-Item[^}]+\}\s*\$env:SystemRoot[\s\S]*?if \(\[bool\]\$marker\.sharedDiagnostics\) \{\s*\$env:RELE_CI_SHARED_DIAGNOSTICS = '1'\s*\}/u,'restore only the explicit marker after the clean child environment is built');
  assert.doesNotMatch(baseEnv,/RELE_CI_SHARED_DIAGNOSTICS/u,'do not pass the diagnostic flag to every isolated child');
  assert.match(driver,/if os\.name == 'nt' and os\.environ\.get\('RELE_CI_SHARED_DIAGNOSTICS'\) == '1'/u,
@@ -1116,7 +1116,7 @@ test('shared Windows startup failure reports only an allowlisted driver stage', 
  assert.match(probe,/safe_engine_driver_stage\(value\.get\('probeStage'\)\)/u,'consume only allowlisted progress messages before the first driver response');
  assert.match(probe,/engine_driver_stage/u,'EOF diagnostics must retain the last accepted stage');
  assert.match(canary,/engineDriverStage -in @\('codex-connect'.*'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit'\)/u,'the Windows receipt must forward only allowlisted stages');
- for(const stage of ['windows-installation','windows-owner-status','windows-desktop-discovery','windows-desktop-selection','windows-package-preparation',
+ for(const stage of ['windows-profile-resolution','windows-installation','windows-owner-status','windows-desktop-discovery','windows-desktop-selection','windows-package-preparation',
   'windows-package-verification','windows-version-command','windows-owner-start','windows-owner-receipt','windows-owner-executable','windows-socket-verification']) {
   assert.ok(resolver.includes(`reportWindowsSharedProbeStage(env, '${stage}')`),`the Windows resolver must mark ${stage}`);
   assert.ok(probe.includes(`'${stage}'`),`the Python probe must retain ${stage}`);

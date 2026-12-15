@@ -29,7 +29,7 @@ function versionCheckOutcome(code: number | null, version: string | undefined): 
   return version && codexVersionToken.test(version) ? 'unsupported-version' : 'invalid-output';
 }
 type WindowsSharedProbeStage =
-  | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
+  | 'windows-profile-resolution' | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
   | 'windows-package-preparation' | 'windows-package-verification' | 'windows-version-command'
   | 'windows-owner-start' | 'windows-owner-receipt' | 'windows-owner-executable' | 'windows-socket-verification';
 function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: WindowsSharedProbeStage): void {
@@ -445,6 +445,7 @@ async function verifyWindowsCodexSocket(receipt: WindowsCodexReceipt, timeoutMs:
 
 /** The installed owner task survives gateway restarts; Desktop connects directly to native Codex. */
 export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, options: SharedCodexOptions = {}, installationDirectory = fileURLToPath(new URL('../../', import.meta.url))): Promise<CodexConnectionTarget> {
+  reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution');
   if (target.transport !== 'shared' || target.endpoint) throw new SharedCodexError('Выберите общий Codex без ручного endpoint.', 'invalid-shared-target');
   const env = codexEnvironment(target.codexHome, options.env ?? process.env);
   const home = effectiveSharedCodexHome(env);

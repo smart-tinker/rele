@@ -120,7 +120,7 @@ describe('Windows direct shared Codex', () => {
         try { return [JSON.parse(chunk).probeStage]; } catch { return []; }
       });
       expect(stages).toEqual([
-        'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
+        'windows-profile-resolution', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
         'windows-package-preparation', 'windows-package-verification', 'windows-owner-start',
         'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification',
       ]);
