@@ -79,6 +79,10 @@ try {
     Assert-True ($failed.outcome -ceq 'valid' -and $failed.result -ceq 'failed') 'A valid failed shared receipt must be distinguishable.'
     Assert-True ($failed.stage -ceq 'shared-0.163.0' -and $failed.probeExit -ceq 'nonzero' -and $failed.reportPresent -eq $false) 'A verified receipt must retain only bounded probe evidence.'
     Assert-True (($failed | ConvertTo-Json -Compress) -notmatch 'not-for-output|synthetic-nonce|synthetic-sid') 'Shared evidence must not disclose receipt identity or raw data.'
+    $versioned = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0')
+    Assert-True ($versioned.reportVersion -ceq '0.163.0') 'A verified shared receipt must select its assigned versioned report.'
+    $foreignVersion = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0-alpha.11')
+    Assert-True ($null -eq $foreignVersion.reportVersion) 'A receipt from another shard must not select a report.'
     $invalid = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'wrong' -Sid 'synthetic-sid' -Completed $true
     Assert-True ($invalid.outcome -ceq 'invalid' -and $invalid.result -ceq 'unknown') 'A foreign shared receipt must not be accepted.'
     $unconfirmed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $false
