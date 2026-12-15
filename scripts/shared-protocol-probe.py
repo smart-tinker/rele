@@ -58,7 +58,7 @@ def safe_failure_code(error):
 def safe_engine_driver_stage(value):
     return value if value in ('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved',
                               'thread-catalog', 'engine-start', 'native-diagnostics',
-                              'desktop-package-verification', 'ready', 'windows-installation',
+                              'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation',
                               'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
                               'windows-package-preparation', 'windows-package-verification',
                               'windows-version-command', 'windows-owner-start', 'windows-owner-receipt',
