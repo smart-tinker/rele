@@ -162,7 +162,7 @@ try {
     $wholeTimelineItems = $wholeTimeline.ToArray()
     $whole = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $wholeDeadline -ExitAt $wholeExitAt -Lines @() -Timeline $wholeTimelineItems -CallLimit ($outerMinutes * 2 + 1) -ReserveInstaller
     $wholeLines = @(Get-Content -LiteralPath $outputPath)
-    Assert-True ($wholeLines -ccontains 'RELE_CI_STAGE=shared-0.177.3') 'The controlled schedule must reach the last observed version stage before the baseline deadline.'
+    Assert-True (-not ($wholeLines -cmatch '^RELE_CI_STAGE=shared-0\.')) 'The installer scenario must not repeat the separately required version sweep.'
     Assert-True ($whole.result.completed -and $whole.result.outcome -eq 'process-exited') ('The complete shared sweep and installer cleanup must finish within the ' + $outerMinutes + '-minute job cap; outcome was ' + $whole.result.outcome + '.')
     Assert-True ($whole.result.installerReserveApplied) 'The timely installer boundary must apply the existing one-time reserve.'
     # Round the observed parent receipt/report cleanup tail (1:43) up to 1:45; this is one-run evidence, not a universal bound.
