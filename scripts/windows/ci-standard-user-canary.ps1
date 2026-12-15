@@ -169,9 +169,7 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 $evidence.gates += 'shared-' + $version
             }
         }
-        if ($Phase -eq 'Shared') {
-            if ($marker.sharedShard -ge 0) { Invoke-SharedGates }
-            # Independent native primitives must finish before an interactive logon.
+        if ($Phase -ne 'Shared' -or $marker.sharedShard -ge 0) {
             $evidence.stage = 'owner-primitive'
             Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
             if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
@@ -205,8 +203,31 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             $evidence.lastTaskResult = ('0x{0:X8}' -f $task.LastTaskResult)
             if (-not (Test-Path -LiteralPath $receiptPath) -or $task.LastTaskResult -ne 0) { throw ('InteractiveToken canary did not complete; LastTaskResult=' + $evidence.lastTaskResult) }
             $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-            if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.elevated -ne $false -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
+            if ($receipt.nonce -isnot [string] -or $receipt.nonce -cne $Nonce -or $receipt.sid -isnot [string] -or $receipt.sid -cne $sid -or
+                $receipt.elevated -isnot [bool] -or $receipt.elevated -or
+                ($marker.rdpSessionId -isnot [int] -and $marker.rdpSessionId -isnot [long]) -or $marker.rdpSessionId -le 0 -or
+                ($receipt.sessionId -isnot [int] -and $receipt.sessionId -isnot [long]) -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
             $evidence.taskElevated = $receipt.elevated; $evidence.taskSessionId = $receipt.sessionId; $evidence.canary = 'passed'
+            $evidence.rdpUsed = $true
+        }
+        if ($Phase -eq 'Shared') {
+            if ($marker.sharedShard -ge 0) { Invoke-SharedGates }
+            $evidence.stage = 'owner-primitive'
+            Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+            if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath (Join-Path $applicationTemplate 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash) { throw 'Source and packaged ProcessHost bytes differ.' }
+            & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-codex-owner.mjs')
+            if ($LASTEXITCODE -ne 0) { throw 'The standard-user ProcessHost primitive gate failed.' }
+            $evidence.gates += 'owner-primitive'
+            $evidence.actualDesktopGui = $false
+            if (-not $marker.desktopBundle) {
+                $evidence.stage = 'native-cleanup'
+                Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+                & $marker.node (Join-Path $sourceRoot 'scripts\probe-installer-cleanup.mjs') --native
+                if ($LASTEXITCODE -ne 0) { throw 'The standard-user native stop/workdir cleanup gate failed.' }
+                $evidence.gates += 'native-cleanup'
+            }
+        } else {
             if ($RunGates) {
                 $evidence.stage = 'owner-control'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
@@ -285,7 +306,7 @@ $rdpStartedAt = $null; $rdpModeBefore = $null; $rdpModeAfter = $null; $rdpTransp
 $rdpClientLog = 'Microsoft-Windows-TerminalServices-RDPClient/Operational'
 $terminalPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 try {
-    if ($Phase -eq 'Installer') {
+    if ($Phase -eq 'Installer' -or $SharedShard -ge 0) {
         $operationalLogWasEnabled = [bool](Get-WinEvent -ListLog $operationalLog -ErrorAction Stop).IsEnabled
         if (-not $operationalLogWasEnabled) {
             $operationalLogChanged = $true
@@ -299,7 +320,7 @@ try {
     $sid = $user.SID.Value
     if (@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $sid }).Count -eq 0) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account }
     if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }).Count -ne 0) { throw 'Fixture user must not be an administrator.' }
-    if ($Phase -eq 'Installer') { Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $account }
+    if ($Phase -eq 'Installer' -or $SharedShard -ge 0) { Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $account }
     & icacls.exe $sourceRoot /grant ('*' + $sid + ':(OI)(CI)(RX)') /T /C | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant fixture source read access.' }
     & icacls.exe $FixtureRoot /grant ('*' + $sid + ':(OI)(CI)(M)') /T /C | Out-Null
@@ -342,7 +363,7 @@ try {
     $resultPath = Join-Path $FixtureRoot 'windows-standard-user-results.json'
     # Full gates get 195 minutes; only the post-RDP installer wait keeps its existing one-shot 25-minute reserve.
     if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 195 })) }
-    if ($RunGates) {
+    if ($RunGates -and $SharedShard -lt 0) {
         $parentStage = 'shared'
         $marker.phase = 'Shared'; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
         $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce + ' -RunGates -Phase Shared'
@@ -366,6 +387,7 @@ try {
         $marker.phase = 'Installer'
     }
     $parentStage = 'rdp-session'
+    $marker.phase = $Phase
     $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $rdpAssembly = Join-Path $FixtureRoot 'FixtureRdpSession.dll'
@@ -410,14 +432,15 @@ try {
     if ($RunGates -and ($gatesDeadline - [DateTime]::UtcNow).TotalSeconds -lt 60) { throw 'The common native gate deadline has insufficient time for the unchanged RDP timeout.' }
     $rdpStartedAt = [DateTime]::UtcNow
     $rdp.Connect($FixtureRoot, $Nonce)
-    $parentStage = 'installer'
+    $parentStage = if ($Phase -eq 'Shared') { 'shared' } else { 'installer' }
     $marker.rdpSessionId = $rdp.SessionId; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce
     if ($RunGates) { $arguments += ' -RunGates' }
+    if ($Phase -eq 'Shared') { $arguments += ' -Phase Shared' }
     if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
     # RDP already loaded this exact user's hive and stays alive until this child exits.
     $profileHive = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid)
-    try { if ($marker.phase -ne 'Installer' -or $null -eq $profileHive) { throw 'The isolated RDP installer profile is not loaded.' } }
+    try { if ($marker.phase -ne $Phase -or $null -eq $profileHive) { throw 'The isolated RDP fixture profile is not loaded.' } }
     finally { if ($profileHive) { $profileHive.Dispose() } }
     $childDeadline = if ($RunGates) { [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) } else { 60000 }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
@@ -426,10 +449,27 @@ try {
     $credential = $null; $password.Dispose(); $password = $null
     if ($RunGates) { $childDeadline = [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
-    if ($RunGates) {
+    if ($RunGates -and $Phase -eq 'Shared') {
+        $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        $childCompleted = $sharedWait.completed
+    } elseif ($RunGates) {
         $installerWaitEvidence = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log') -ReserveInstaller
         $childCompleted = $installerWaitEvidence.completed
     } else { $childCompleted = $child.WaitForExit($childDeadline) }
+    if ($Phase -eq 'Shared') {
+        $receipt = $null
+        $sharedVersions = @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard | ForEach-Object { $script:CodexVersions[$_] })
+        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $childCompleted -Receipt ([ref]$receipt) -AllowedVersions $sharedVersions
+        if (-not $childCompleted) { throw 'The standard-user shared phase timed out.' }
+        if ($sharedReceiptEvidence.outcome -ne 'valid') { throw 'The standard-user shared phase did not produce a valid receipt.' }
+        $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
+        if ($child.ExitCode -ne 0 -or $receipt.result -ne 'passed' -or $receipt.canary -cne 'passed' -or $receipt.rdpUsed -ne $true) { throw 'The standard-user native shared phase failed.' }
+        $installerCleanupConfirmed = $true
+        $sharedOutcome | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $sourceRoot 'windows-standard-user-results.json') -Encoding UTF8
+        $child.Dispose(); $child = $null
+        Remove-Item -LiteralPath $resultPath
+        return
+    }
     if (-not $childCompleted) { throw 'Standard-user fixture child timed out.' }
     if (Test-Path -LiteralPath $resultPath) {
         $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
@@ -605,7 +645,7 @@ try {
             & (Join-Path ([Environment]::GetFolderPath('System')) 'wevtutil.exe') sl $rdpClientLog ('/e:' + $rdpClientLogWasEnabled.ToString().ToLowerInvariant())
             if ($LASTEXITCODE -ne 0 -or [bool](Get-WinEvent -ListLog $rdpClientLog -ErrorAction Stop).IsEnabled -ne $rdpClientLogWasEnabled) { throw 'RDP diagnostic channel state was not restored.' }
         } },
-        { if ($user -and $Phase -eq 'Installer') { Remove-Canary $user.SID.Value } },
+        { if ($user -and ($Phase -eq 'Installer' -or $SharedShard -ge 0)) { Remove-Canary $user.SID.Value } },
         { if ($user -and $retainedSharedFixtures.Count -eq 0) { Remove-FixtureProfile $user.SID.Value $profileCleanupFacts } },
         { if ($user -and $retainedSharedFixtures.Count -eq 0) { Remove-LocalUser -SID $user.SID } },
         { if ($RunGates) {
