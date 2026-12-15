@@ -1387,7 +1387,7 @@ test('shared shards prove the interactive owner before running gates', async t =
   "$ErrorActionPreference = 'Stop'",
   "$source = [IO.File]::ReadAllText($env:RELE_TEST_CANARY)",
   "$start = $source.IndexOf('        if ($Phase -ne ''Shared'' -or $marker.sharedShard -ge 0) {')",
-  '$end = $source.IndexOf("        \x24evidence.result = \'passed\'; \x24evidence.stage = \'complete\'", $start)',
+  "$end = $source.IndexOf('        $evidence.result', $start)",
   "if ($start -lt 0 -or $end -le $start) { throw 'Canary flow not found.' }",
   '$flow = [scriptblock]::Create($source.Substring($start, $end - $start))',
   "$calls = [Collections.Generic.List[string]]::new()",
