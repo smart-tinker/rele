@@ -350,7 +350,8 @@ try {
         $child = Start-Process -FilePath $shell -ArgumentList $arguments -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $FixtureRoot -RedirectStandardOutput (Join-Path $FixtureRoot 'stdout.log') -RedirectStandardError (Join-Path $FixtureRoot 'stderr.log') -PassThru
         $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
         $receipt = $null
-        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $sharedWait.completed -Receipt ([ref]$receipt)
+        $sharedVersions = if ($Phase -eq 'Shared' -and $SharedShard -ge 0) { @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard | ForEach-Object { $script:CodexVersions[$_] }) } else { @() }
+        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $sharedWait.completed -Receipt ([ref]$receipt) -AllowedVersions $sharedVersions
         if (-not $sharedWait.completed) { throw 'The standard-user shared phase timed out.' }
         if ($sharedReceiptEvidence.outcome -ne 'valid') { throw 'The standard-user shared phase did not produce a valid receipt.' }
         $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
@@ -661,9 +662,14 @@ try {
         if ($cleanupFailures.Count -ne 0) { $result.result = 'failed'; $result | Add-Member -NotePropertyName cleanupErrors -NotePropertyValue $cleanupFailures }
         $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $publishedResult -Encoding UTF8
         if ($RunGates -and $result.result -ne 'passed') {
-            $sharedDiagnosticName = 'shared-results-actual-desktop.json'
-            if ([string]$result.stage -match '^shared-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$') { $sharedDiagnosticName = 'shared-results-' + $Matches[1] + '.json' }
-            $sharedDiagnosticPath = Join-Path $sourceRoot $sharedDiagnosticName
+            $sharedDiagnosticName = $null
+            if ($parentStage -eq 'shared' -and $Phase -eq 'Shared') {
+                if ($sharedReceiptEvidence.outcome -eq 'valid' -and $sharedReceiptEvidence.reportVersion) { $sharedDiagnosticName = 'shared-results-' + $sharedReceiptEvidence.reportVersion + '.json' }
+            } elseif ($result.phase -eq 'Installer') {
+                $sharedDiagnosticName = 'shared-results-actual-desktop.json'
+                if ([string]$result.stage -match '^shared-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$' -and $Matches[1] -cin $script:CodexVersions) { $sharedDiagnosticName = 'shared-results-' + $Matches[1] + '.json' }
+            }
+            $sharedDiagnosticPath = if ($sharedDiagnosticName) { Join-Path $sourceRoot $sharedDiagnosticName } else { $null }
             $childStage = 'unknown'
             if ($result.phase -eq 'Installer' -and ($result.stage -in @('token', 'interactive-token', 'owner-control', 'owner-primitive', 'native-cleanup', 'desktop-appx-registration', 'shared-actual-desktop', 'installer', 'complete') -or [string]$result.stage -match '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$')) { $childStage = [string]$result.stage }
             $parentStage = if ($parentStage -in @('shared', 'rdp-session', 'installer')) { $parentStage } else { 'unknown' }
@@ -688,7 +694,7 @@ try {
                     elapsedMs = if ($_.elapsedMs -is [int] -or $_.elapsedMs -is [long]) { [Math]::Max(0, [Math]::Min(600000, [long]$_.elapsedMs)) } else { 0 }
                 } })
             }
-            if (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf) {
+            if ($sharedDiagnosticPath -and (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf)) {
                 try {
                     $sharedDiagnostic = Get-Content -LiteralPath $sharedDiagnosticPath -Raw | ConvertFrom-Json
                     $summary.reportAvailable = $true

@@ -1,6 +1,6 @@
 function Get-CanarySharedReceiptEvidence {
-    param([string]$Path, [string]$Nonce, [string]$Sid, [bool]$Completed, [ref]$Receipt)
-    $safe = [ordered]@{ outcome = 'unconfirmed'; result = 'unknown'; stage = 'unknown'; probeExit = 'unconfirmed'; reportPresent = $null }
+    param([string]$Path, [string]$Nonce, [string]$Sid, [bool]$Completed, [ref]$Receipt, [string[]]$AllowedVersions = @())
+    $safe = [ordered]@{ outcome = 'unconfirmed'; result = 'unknown'; stage = 'unknown'; probeExit = 'unconfirmed'; reportPresent = $null; reportVersion = $null }
     if (-not $Completed) { return [pscustomobject]$safe }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $safe.outcome = 'missing'; return [pscustomobject]$safe }
     $safe.outcome = 'invalid'
@@ -12,6 +12,9 @@ function Get-CanarySharedReceiptEvidence {
         $safe.outcome = 'valid'; $safe.result = $row.result
         if ($row.stage -is [string] -and ($row.stage -cin @('token', 'desktop-appx-registration', 'shared-actual-desktop', 'owner-primitive', 'native-cleanup', 'complete') -or
             $row.stage -cmatch '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$' -and $row.stage.Length -le 96)) { $safe.stage = $row.stage }
+        foreach ($version in $AllowedVersions) {
+            if ($row.stage -is [string] -and $row.stage -ceq ('shared-' + $version)) { $safe.reportVersion = $version; break }
+        }
         if ($row.sharedProbeExitCode -is [int] -or $row.sharedProbeExitCode -is [long]) {
             $safe.probeExit = if ($row.sharedProbeExitCode -eq 0) { 'zero' } else { 'nonzero' }
         }
