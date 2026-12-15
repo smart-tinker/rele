@@ -518,6 +518,27 @@ describe('Windows direct shared Codex', () => {
     expect(f.run.mock.calls.find(([, args]) => args[0] === 'codex-start')?.[1]).toContain(f.executable);
   });
 
+  it('allows a bounded slow Windows owner start but rejects a foreign receipt', async () => {
+    const f = await windowsFixture();
+    const original = f.run.getMockImplementation()!;
+    const now = Date.now.bind(Date);
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+    f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+      if (args[0] === 'codex-start') {
+        if (timeoutMs < 16_000) throw new SharedCodexError('synthetic timeout', 'shared-daemon-unavailable', 'timeout');
+        elapsed = 16_000;
+      }
+      return original(command, args, timeoutMs, env);
+    });
+    try {
+      expect(await ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).toMatchObject({ endpoint: f.receipt.endpoint });
+      expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start').map(([, , ms]) => ms)).toEqual([50_000]);
+      f.receipt.ownerSid = 'S-1-5-21-2002';
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toMatchObject({ code: 'shared-daemon-invalid' });
+    } finally { clock.mockRestore(); }
+  });
+
   it('starts only the installed owner with the verified Desktop snapshot and no adapter', async () => {
     const f = await windowsFixture(), before = structuredClone(f.target);
     expect(await ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).toEqual({ ...f.target, transport: 'websocket', executable: f.receipt.executable, endpoint: f.receipt.endpoint });
