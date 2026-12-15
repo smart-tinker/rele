@@ -137,7 +137,7 @@ class CleanupDiagnostics(unittest.TestCase):
             }), {'kind': 'windows-owner-start', 'outcome': outcome})
         self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
             'kind': 'windows-owner-start', 'outcome': 'private-outcome',
-        })
+        }))
 
     def test_owner_executable_diagnostic_is_allowlisted_and_redacted(self):
         helpers = load_helpers(self)
