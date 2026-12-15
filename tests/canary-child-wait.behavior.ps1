@@ -25,7 +25,8 @@ function Invoke-WaitScenario {
         [object[]]$Timeline = @(),
         [int]$CallLimit = 250,
         [switch]$EmitDuringLastWait,
-        [switch]$ReserveInstaller
+        [switch]$ReserveInstaller,
+        [int]$ExitCode = 0
     )
     if ($Lines.Count -gt 0) { [IO.File]::WriteAllLines($outputPath, $Lines, [Text.Encoding]::ASCII) }
     else { [IO.File]::WriteAllText($outputPath, '') }
@@ -33,6 +34,7 @@ function Invoke-WaitScenario {
         outputPath = $outputPath; linesDuringWait = $LinesDuringWait; emitDuringLastWait = [bool]$EmitDuringLastWait; emitted = $false; firstObservedAt = $null;
         timeline = @($Timeline); timelineIndex = 0; callLimit = $CallLimit }
     $process = New-Object PSObject
+    Add-Member -InputObject $process -MemberType NoteProperty -Name ExitCode -Value $ExitCode
     $hasExited = { return [bool]$state.exited }.GetNewClosure()
     Add-Member -InputObject $process -MemberType ScriptProperty -Name HasExited -Value $hasExited
     $utcNow = {
@@ -67,6 +69,24 @@ function Invoke-WaitScenario {
     return [pscustomobject]@{ result = $result; now = $state.now; calls = $state.calls; emitted = $state.emitted; observedAt = $state.firstObservedAt }
 }
 try {
+    $receiptPath = Join-Path $root 'shared-receipt.json'
+    $shared = Invoke-WaitScenario -Start ([DateTime]::UtcNow) -GateStartedAt ([DateTime]::UtcNow) -Deadline ([DateTime]::UtcNow.AddMinutes(1)) -ExitAt ([DateTime]::UtcNow.AddSeconds(1)) -Lines @() -ExitCode 7
+    Assert-True ($shared.result.exitOutcome -ceq 'nonzero') 'A shared child nonzero exit must be distinguishable from a timeout.'
+    $missing = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($missing.outcome -ceq 'missing') 'An absent shared receipt must be reported.'
+    [IO.File]::WriteAllText($receiptPath, '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","result":"failed","stage":"shared-0.163.0","sharedProbeExitCode":7,"sharedProbeReportPresent":false,"private":"not-for-output"}')
+    $failed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($failed.outcome -ceq 'valid' -and $failed.result -ceq 'failed') 'A valid failed shared receipt must be distinguishable.'
+    Assert-True ($failed.stage -ceq 'shared-0.163.0' -and $failed.probeExit -ceq 'nonzero' -and $failed.reportPresent -eq $false) 'A verified receipt must retain only bounded probe evidence.'
+    Assert-True (($failed | ConvertTo-Json -Compress) -notmatch 'not-for-output|synthetic-nonce|synthetic-sid') 'Shared evidence must not disclose receipt identity or raw data.'
+    $invalid = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'wrong' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($invalid.outcome -ceq 'invalid' -and $invalid.result -ceq 'unknown') 'A foreign shared receipt must not be accepted.'
+    $unconfirmed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $false
+    Assert-True ($unconfirmed.outcome -ceq 'unconfirmed' -and $unconfirmed.result -ceq 'unknown') 'A receipt before exit must not be trusted.'
+    [IO.File]::WriteAllText($receiptPath, '{invalid')
+    $malformed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($malformed.outcome -ceq 'invalid') 'Malformed shared receipts must remain invalid.'
+
     $gateStartedAt = [DateTime]::Parse('2026-01-01T00:00:00Z').ToUniversalTime()
     $deadline = $gateStartedAt.AddMinutes(170)
 
