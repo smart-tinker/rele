@@ -9,12 +9,15 @@ function Get-CanarySharedReceiptEvidence {
         if ($row.nonce -isnot [string] -or $row.nonce -cne $Nonce -or $row.sid -isnot [string] -or $row.sid -cne $Sid -or
             $row.phase -isnot [string] -or $row.phase -cne 'Shared' -or $row.result -isnot [string] -or $row.result -cnotin @('passed', 'failed') -or
             $row.selfElevated -isnot [bool] -or $row.selfElevated) { return [pscustomobject]$safe }
-        $safe.outcome = 'valid'; $safe.result = $row.result
-        if ($row.stage -is [string] -and ($row.stage -cin @('token', 'desktop-appx-registration', 'shared-actual-desktop', 'owner-primitive', 'native-cleanup', 'complete') -or
-            $row.stage -cmatch '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$' -and $row.stage.Length -le 96)) { $safe.stage = $row.stage }
+        if ($row.stage -isnot [string]) { return [pscustomobject]$safe }
+        $versionMatch = $null
         foreach ($version in $AllowedVersions) {
-            if ($row.stage -is [string] -and $row.stage -ceq ('shared-' + $version)) { $safe.reportVersion = $version; break }
+            if ($row.stage -ceq ('shared-' + $version)) { $versionMatch = $version; break }
         }
+        $earlyStages = @('token', 'desktop-appx-registration', 'shared-actual-desktop', 'owner-primitive', 'native-cleanup', 'complete')
+        if (($row.result -ceq 'passed' -and $row.stage -cne 'complete') -or
+            ($row.stage -cnotin $earlyStages -and -not $versionMatch)) { return [pscustomobject]$safe }
+        $safe.outcome = 'valid'; $safe.result = $row.result; $safe.stage = $row.stage; $safe.reportVersion = $versionMatch
         if ($row.sharedProbeExitCode -is [int] -or $row.sharedProbeExitCode -is [long]) {
             $safe.probeExit = if ($row.sharedProbeExitCode -eq 0) { 'zero' } else { 'nonzero' }
         }
