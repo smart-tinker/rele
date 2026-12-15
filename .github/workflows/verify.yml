@@ -44,7 +44,7 @@ jobs:
       - name: Verify cleanup diagnostics are safe and preserve the primary error
         id: cleanup_diagnostics
         run: python tests/ci-cleanup-diagnostics.py
-      - run: node --test tests/ci-contract.test.mjs tests/managed-probe-wait.node.mjs
+      - run: node --test tests/ci-contract.test.mjs tests/managed-probe-wait.node.mjs tests/windows-sweep-contract.test.mjs
         id: ci_contract
       - run: npm test
         id: unit
