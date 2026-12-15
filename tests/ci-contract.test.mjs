@@ -547,9 +547,9 @@ test('Windows gate keeps its Shared deadline, 195-minute full budget, one-shot r
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
  assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25,'keep the nominal full-gate deadline plus its unchanged reserve below the Windows job cap');
  const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -GateStartedAt \$gatesStartedAt -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
- assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
- assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
- assert.match(waits[1],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
+ assert.equal(waits.length,3,'keep standalone Shared, sharded Shared and installer waits explicit');
+ for (const wait of waits.slice(0,2)) assert.doesNotMatch(wait,/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
+ assert.match(waits[2],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
  assert.match(waitHelper,/\$Deadline\.AddMinutes\(25\)/u,'anchor the one-time reserve to the original deadline');
  const stage=canary.indexOf("Write-Output ('RELE_CI_STAGE=' + $evidence.stage)");
  const installerStamp=canary.indexOf("RELE_CI_INSTALLER_STARTED_UTC=");
