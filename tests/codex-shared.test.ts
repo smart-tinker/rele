@@ -590,6 +590,38 @@ describe('Windows direct shared Codex', () => {
     expect(f.run.mock.calls.find(([, args]) => args[0] === 'codex-start')?.[1]).toContain(home);
   });
 
+  it('waits for the socket after a slow confirmed owner start', async () => {
+    const f = await windowsFixture(), oldServer = f.server;
+    const port = (oldServer.address() as AddressInfo).port;
+    const original = f.run.getMockImplementation()!, now = Date.now.bind(Date);
+    let elapsed = 0, reopened: Promise<void> | undefined;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+    f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+      if (args[0] === 'codex-start') {
+        elapsed = 16_000;
+        await new Promise<void>(resolve => oldServer.close(() => resolve()));
+        reopened = new Promise<void>((resolve, reject) => {
+          setTimeout(() => {
+            const server = new WebSocketServer({ host: '127.0.0.1', port }); servers.push(server);
+            server.on('connection', socket => socket.on('message', raw => {
+              const message = JSON.parse(raw.toString()); f.calls.push(message.method);
+              if (message.method === 'initialize') socket.send(JSON.stringify({ id: message.id, result: f.runtime }));
+              if (message.method === 'server/diagnostics') socket.send(JSON.stringify({ id: message.id, result: f.diagnostics }));
+            }));
+            server.once('listening', resolve); server.once('error', reject);
+          }, 30);
+        });
+      }
+      return original(command, args, timeoutMs, env);
+    });
+    try {
+      expect(await ensureWindowsSharedCodex(f.target, { ...f.options, timeoutMs: 4_000 }, f.installationDirectory))
+        .toMatchObject({ endpoint: f.receipt.endpoint });
+      expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start')).toHaveLength(1);
+      expect(f.calls).toEqual(['initialize', 'initialized', 'server/diagnostics']);
+    } finally { clock.mockRestore(); await reopened; }
+  });
+
   it('bounds listener startup without starting a second owner or sending any model request', async () => {
     const f = await windowsFixture();
     const server = servers.at(-1)!;
