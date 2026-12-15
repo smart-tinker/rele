@@ -554,6 +554,48 @@ test('Windows gate keeps the original deadlines, bounded installer reserve, and 
  const smoke=canary.indexOf('smoke-windows-installer.mjs',installerStamp);
  assert.ok(stage>=0&&stage<installerStamp&&installerStamp<smoke,'emit the bounded installer start stamp at the smoke boundary');
 });
+test('Windows step16 subcommands emit bounded outcome categories', {
+ skip: process.platform !== 'win32'
+},async()=>{
+ const temporary=await mkdtemp(path.join(tmpdir(),'Rele step16 diagnostics '));
+ try {
+  const helperPath=fileURLToPath(new URL('../scripts/windows/ci-desktop-subcommand.ps1',import.meta.url)).replace(/'/gu,"''");
+  const reportPath=path.join(temporary,'desktop-package-inventory.json').replace(/'/gu,"''");
+  const successfulReport=JSON.stringify({result:'passed',backendVersion:'0.177.4',backendExecuted:true,backendExitCode:0,nativeGatePrepared:true,sha256:'SYNTHETIC_HASH',path:'SYNTHETIC_PATH'});
+  const unknownReport=JSON.stringify({result:'passed',backendVersion:'SYNTHETIC_PRIVATE_VERSION',sha256:'SYNTHETIC_HASH',path:'SYNTHETIC_PATH'});
+  const script=[
+   ". '" + helperPath + "'",
+   "$reportPath = '" + reportPath + "'",
+   "[IO.File]::WriteAllText($reportPath, '" + successfulReport + "')",
+   "$package = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath $reportPath -Command { Write-Output 'SYNTHETIC_RAW_STDOUT'; $global:LASTEXITCODE=0 }",
+   "$owner = Invoke-ReleCiDesktopSubcommand -Subcommand 'owner-smoke' -Command { Write-Output 'SYNTHETIC_RAW_STDOUT'; Write-Error 'SYNTHETIC_RAW_ERROR' -ErrorAction Continue; $global:LASTEXITCODE=17 }",
+   "$tools = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-tools-pipe' -Command { throw 'SYNTHETIC_RAW_EXCEPTION' }",
+   "[IO.File]::WriteAllText($reportPath, '" + unknownReport + "')",
+   "$unknown = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath $reportPath -Command { $global:LASTEXITCODE=0 }",
+   "Write-Host ('RETURN_CODES=' + $package + ',' + $owner + ',' + $tools + ',' + $unknown)"
+  ].join('\n');
+  const output=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',script],{encoding:'utf8',timeout:15000});
+  assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-package-probe outcome=started/u);
+  assert.match(output,/RELE_CI_STEP16_PROBE result=passed backendVersion=0\.177\.4 backendExecuted=true backendExit=zero nativeGatePrepared=true/u);
+  assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-package-probe outcome=passed/u);
+  assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=owner-smoke outcome=nonzero-exit/u);
+  assert.match(output,/RELE_CI_STEP16_SUBCOMMAND=desktop-tools-pipe outcome=exception/u);
+  assert.match(output,/RELE_CI_STEP16_PROBE result=passed backendVersion=unconfirmed backendExecuted=unknown backendExit=unknown nativeGatePrepared=unknown/u);
+  assert.match(output,/RETURN_CODES=0,17,1,0/u);
+  assert.doesNotMatch(output,/SYNTHETIC_(?:HASH|PATH|RAW|ERROR|EXCEPTION|PRIVATE)/u);
+ } finally { await rm(temporary,{recursive:true,force:true}); }
+});
+test('Windows step16 routes each command through the bounded reporter in order', async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Prepare the signed Desktop backend and verify the noninteractive owner primitive');
+ const end=workflow.indexOf('      - name: Provision the signed Desktop package',start);
+ assert.ok(start>=0&&end>start,'isolate the Windows step16 command block');
+ const block=workflow.slice(start,end);
+ const calls=[...block.matchAll(/Invoke-ReleCiDesktopSubcommand -Subcommand '([^']+)'/gu)].map(match=>match[1]);
+ assert.deepEqual(calls,['desktop-package-probe','owner-smoke','desktop-tools-pipe']);
+ assert.equal([...block.matchAll(/if \(\$exitCode -ne 0\) \{ exit \$exitCode \}/gu)].length,3,
+  'preserve stop-on-first-failure behavior after each subcommand');
+});
 test('Windows canary wait applies the timestamped installer reserve through the real helper', {
  skip: process.platform !== 'win32'
 },()=>{
@@ -760,7 +802,8 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.match(canary,/\$summary\.engineDriverDiagnostics\s*=\s*@\(Get-SafeEngineDriverDiagnostics -Diagnostics \$sharedDiagnostic\.engineDriverDiagnostics\)/u,
   'forward only sanitized EngineDriver startup diagnostics from the bounded report');
  const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
- for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed','windows-owner-status','windows-owner-readiness','command-failed','listener-not-ready'])
+ for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed','windows-owner-status','windows-owner-readiness','windows-owner-executable','command-failed','listener-not-ready',
+  'timeout','output-limit','spawn-error','nonzero-exit','exit-unconfirmed','invalid-output','unsupported-version','path-resolution-error','path-mismatch'])
   assert.ok(helper.includes(field),`the wrapper allowlist must retain ${field}`);
  assert.doesNotMatch(helper,/\.message|\.path|stderrTail|exception/u,'the wrapper must not read raw exception or path fields');
  if(process.platform!=='win32') { t.skip('PowerShell behavior is exercised by the Windows unit job'); return; }
@@ -778,6 +821,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
   ],discoveryTruncated:true,message:'private failure'},
   {kind:'windows-owner-status',outcome:'command-failed',message:'private failure'},
   {kind:'windows-owner-readiness',outcome:'listener-not-ready',path:'private/path'},
+  {kind:'windows-owner-executable',outcome:'timeout',message:'private failure',path:'private/path'},
  ];
  const input=JSON.stringify(rows);
  const helperPath=path.resolve(import.meta.dirname,'../scripts/windows/shared-engine-diagnostics.ps1').replace(/'/gu,"''");
@@ -786,7 +830,6 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.equal(result.status,0,result.stderr);
  const output=JSON.parse(result.stdout.trim());
  assert.deepEqual(output,[
-  {kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable'},
   {kind:'windows-desktop-candidates',candidates:[
    {source:'desktop-install',version:'0.166.0-alpha.6',result:'candidate-resolution-failed'},
    {source:'path',result:'shared-cli-unavailable'},
@@ -796,9 +839,31 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
   ],discoveryTruncated:true},
   {kind:'windows-owner-status',outcome:'command-failed'},
   {kind:'windows-owner-readiness',outcome:'listener-not-ready'},
+  {kind:'windows-owner-executable',outcome:'timeout'},
  ]);
  assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception|12345/u);
-  const unknownInput=JSON.stringify([{kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'}]);
+ const ownerRows=JSON.stringify([
+  {kind:'windows-owner-executable',outcome:'exit-unconfirmed',message:'private failure',path:'private/path'},
+  {kind:'windows-owner-executable',outcome:'unsupported-version',message:'private failure',path:'private/path'},
+ ]);
+ const ownerScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${ownerRows}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
+ const ownerResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ownerScript],{encoding:'utf8'});
+ assert.equal(ownerResult.status,0,ownerResult.stderr);
+ assert.deepEqual(JSON.parse(ownerResult.stdout.trim()),[
+  {kind:'windows-owner-executable',outcome:'exit-unconfirmed'},
+  {kind:'windows-owner-executable',outcome:'unsupported-version'},
+ ]);
+ assert.doesNotMatch(ownerResult.stdout,/private|message|stderrTail|exception/u);
+ const connectInput=JSON.stringify([{kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable',message:'private failure',path:'private/path'}]);
+ const connectScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${connectInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
+ const connectResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',connectScript],{encoding:'utf8'});
+ assert.equal(connectResult.status,0,connectResult.stderr);
+ assert.deepEqual(JSON.parse(connectResult.stdout.trim()),{kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable'});
+ assert.doesNotMatch(connectResult.stdout,/private|message|stderrTail|exception/u);
+  const unknownInput=JSON.stringify([
+   {kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'},
+   {kind:'windows-owner-executable',outcome:'private-outcome',path:'private/path'},
+  ]);
   const unknownScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${unknownInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
   const unknownResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',unknownScript],{encoding:'utf8'});
   assert.equal(unknownResult.status,0,unknownResult.stderr);
@@ -929,7 +994,7 @@ test('Windows native proof failure details use only the existing bounded CI diag
  assert.match(source,/event:\s*'codex-native-proof-failure'/u);
 });
 test('the current signed Desktop backend is covered by every supported Codex probe', async()=>{
- const version='0.177.1';
+ const version='0.177.4';
  for(const file of ['../scripts/protocol-probe.py','../scripts/managed-protocol-probe.py','../scripts/shared-protocol-probe.py','../scripts/windows/ci-standard-user-canary.ps1']) {
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   assert.ok(source.includes(version),`${file} must test the current signed Desktop backend`);

@@ -129,6 +129,46 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
+    def test_owner_executable_diagnostic_is_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+        outcomes = ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version',
+                    'path-resolution-error', 'path-mismatch', 'other')
+        for outcome in outcomes:
+            self.assertEqual(helpers['safe_engine_driver_diagnostic']({
+                'kind': 'windows-owner-executable', 'outcome': outcome,
+                'path': 'private/path', 'message': 'private failure',
+            }), {'kind': 'windows-owner-executable', 'outcome': outcome})
+        self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
+            'kind': 'windows-owner-executable', 'outcome': 'private-outcome', 'path': 'private/path',
+        }))
+        report = helpers['public_console_report']({
+            'result': 'failed',
+            'engineDriverDiagnostics': [
+                {'kind': 'windows-owner-executable', 'outcome': 'timeout', 'path': 'private/path'},
+                {'kind': 'windows-owner-executable', 'outcome': 'exit-unconfirmed', 'path': 'private/path'},
+                {'kind': 'windows-owner-executable', 'outcome': 'unsupported-version', 'message': 'private failure'},
+                {'kind': 'windows-owner-executable', 'outcome': 'path-mismatch', 'message': 'private failure'},
+            ],
+        })
+        self.assertEqual(report['engineDriverDiagnostics'], [
+            {'kind': 'windows-owner-executable', 'outcome': 'timeout'},
+            {'kind': 'windows-owner-executable', 'outcome': 'exit-unconfirmed'},
+            {'kind': 'windows-owner-executable', 'outcome': 'unsupported-version'},
+            {'kind': 'windows-owner-executable', 'outcome': 'path-mismatch'},
+        ])
+        for private in ('private/path', 'private failure'):
+            self.assertNotIn(private, json.dumps(report))
+        unknown_report = helpers['public_console_report']({
+            'result': 'failed',
+            'engineDriverDiagnostics': [{
+                'kind': 'windows-owner-executable', 'outcome': 'private-outcome',
+                'path': 'private/path', 'message': 'private failure',
+            }],
+        })
+        self.assertEqual(unknown_report['engineDriverDiagnostics'], [])
+        for private in ('private-outcome', 'private/path', 'private failure'):
+            self.assertNotIn(private, json.dumps(unknown_report))
+
     def test_public_report_preserves_bounded_prefilter_discovery_only(self):
         helpers = load_helpers(self)
         report = helpers['public_console_report']({
