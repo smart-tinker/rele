@@ -1,7 +1,10 @@
-param([ValidateSet('Parent', 'Child')][string]$Mode = 'Parent', [string]$FixtureRoot, [string]$Nonce, [switch]$RunGates, [ValidateSet('Shared', 'Installer')][string]$Phase = 'Installer', [string]$DesktopBundle, [string]$DesktopInventory, [string]$DesktopPackage, [Alias('Standalone')][switch]$StandaloneShared, [string]$PowerShell7Path, [string]$AcceptanceComputerName)
-$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4')
+param([ValidateSet('Parent', 'Child')][string]$Mode = 'Parent', [string]$FixtureRoot, [string]$Nonce, [switch]$RunGates, [switch]$InstallerWithoutSweep, [ValidateRange(-1, 3)][int]$SharedShard = -1, [ValidateSet('Shared', 'Installer')][string]$Phase = 'Installer', [string]$DesktopBundle, [string]$DesktopInventory, [string]$DesktopPackage, [Alias('Standalone')][switch]$StandaloneShared, [string]$PowerShell7Path, [string]$AcceptanceComputerName)
+$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5')
 $script:SharedReportNames = @($script:CodexVersions | ForEach-Object { 'shared-results-' + $_ + '.json' }) + @('shared-results-actual-desktop.json')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'canary-shared-shards.ps1')
+if ($SharedShard -ne -1 -and ($Mode -ne 'Parent' -or $Phase -ne 'Shared' -or -not $RunGates -or $StandaloneShared)) { throw 'Shared shards require a CI parent Shared fixture.' }
+if ($InstallerWithoutSweep -and ($Mode -ne 'Parent' -or $Phase -ne 'Installer' -or -not $RunGates -or -not $DesktopBundle -or $StandaloneShared)) { throw 'Only the CI Desktop installer fixture may omit the separately gated sweep.' }
 if ($StandaloneShared -and ($Mode -ne 'Parent' -or -not $RunGates)) { throw 'Standalone mode requires Parent -RunGates.' }
 if ($StandaloneShared -and $Phase -eq 'Installer' -and ([string]::IsNullOrWhiteSpace($AcceptanceComputerName) -or [Environment]::MachineName -ine $AcceptanceComputerName)) { throw 'Standalone installer acceptance requires an explicit matching -AcceptanceComputerName.' }
 if ($Phase -eq 'Shared' -and -not $RunGates) { throw 'Shared-only mode requires -RunGates.' }
@@ -152,7 +155,9 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 $evidence.actualDesktopGui = $false
             }
             $versions = $script:CodexVersions
-            for ($index = 0; $index -lt $versions.Count; $index++) {
+            if ($marker.installerWithoutSweep) { return }
+            $indices = if ($marker.sharedShard -ge 0) { @(Get-CanarySharedIndices $versions.Count $marker.sharedShard) } else { @(0..($versions.Count - 1)) }
+            foreach ($index in $indices) {
                 $version = $versions[$index]; $evidence.stage = 'shared-' + $version
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
                 & $marker.python (Join-Path $sourceRoot 'scripts\shared-protocol-probe.py') --codex-prefix $marker.prefixes[$index] --expected-version $version --windows-app-template $applicationTemplate --windows-runtime packaged --report (Join-Path $env:RELE_TEST_REPORT_DIR ('shared-results-' + $version + '.json'))
@@ -161,6 +166,7 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             }
         }
         if ($Phase -eq 'Shared') {
+            if ($marker.sharedShard -ge 0) { Invoke-SharedGates }
             # Independent native primitives must finish before an interactive logon.
             $evidence.stage = 'owner-primitive'
             Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
@@ -293,7 +299,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant fixture source read access.' }
     & icacls.exe $FixtureRoot /grant ('*' + $sid + ':(OI)(CI)(M)') /T /C | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant fixture write access.' }
-    $marker = @{ nonce = $Nonce; sid = $sid; phase = 'Installer'; runGates = $RunGates.IsPresent; sharedDiagnostics = [bool]($RunGates.IsPresent -and $DesktopBundle -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'); desktopBundle = $null; desktopInventory = $null; desktopPackage = $null }
+    $marker = @{ nonce = $Nonce; sid = $sid; phase = 'Installer'; sharedShard = $SharedShard; installerWithoutSweep = $InstallerWithoutSweep.IsPresent; runGates = $RunGates.IsPresent; sharedDiagnostics = [bool]($RunGates.IsPresent -and $DesktopBundle -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'); desktopBundle = $null; desktopInventory = $null; desktopPackage = $null }
     if ($RunGates) {
         $marker.node = (Get-Command node.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
         $marker.python = (Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
@@ -319,7 +325,8 @@ try {
             $desktopReadPaths = @($marker.desktopBundle, (Split-Path $marker.desktopInventory), (Split-Path $marker.desktopPackage))
         }
         $portableShellPaths = if ($StandaloneShared) { @((Split-Path $shell)) } else { @() }
-        foreach ($path in (@((Split-Path $marker.node), (Split-Path $marker.python)) + $marker.prefixes + $desktopReadPaths + $portableShellPaths)) {
+        $readPrefixes = if ($SharedShard -ge 0) { @(@(0) + @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard) | Select-Object -Unique | ForEach-Object { $marker.prefixes[$_] }) } else { $marker.prefixes }
+        foreach ($path in (@((Split-Path $marker.node), (Split-Path $marker.python)) + $readPrefixes + $desktopReadPaths + $portableShellPaths)) {
             if (-not (Test-Path -LiteralPath $path -PathType Container) -or -not [IO.Path]::IsPathRooted($path)) { throw 'An isolated gate runtime or native package is unavailable.' }
             if ($StandaloneShared) { Assert-StandaloneScratchTree $path }
             & icacls.exe $path /grant ('*' + $sid + ':(OI)(CI)(RX)') /T /C | Out-Null

@@ -114,7 +114,7 @@ try {
     $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
-    Assert-True ($versions.Count -eq 18) 'The full-sweep scenario must preserve all 18 canonical versions.'
+    Assert-True ($versions.Count -eq 19) 'The full-sweep scenario must preserve all 19 canonical versions.'
 
     $gateBudgetMatch = [regex]::Match($canarySource, '\$gatesDeadline\s*=\s*\$gatesStartedAt\.AddMinutes\(\$\(if\s*\(\$Phase\s*-eq\s*''Shared''\)\s*\{\s*60\s*\}\s*else\s*\{\s*(?<minutes>\d+)\s*\}\s*\)\s*\)')
     if (-not $gateBudgetMatch.Success) { throw 'Cannot read the shared installer gate deadline.' }
@@ -131,11 +131,8 @@ try {
     $firstVersionAt = $gateStartedAt.AddMinutes(17.25)
     # Observed version-stage starts averaged about 9m26s in the failed run.
     $versionIntervalMinutes = 9.44
-    for ($index = 0; $index -lt $versions.Count; $index++) {
-        $versionAt = $firstVersionAt.AddMinutes($index * $versionIntervalMinutes)
-        $wholeTimeline.Add([pscustomobject]@{ at = $versionAt; line = ('RELE_CI_STAGE=shared-' + $versions[$index]) })
-    }
-    $installerAt = $firstVersionAt.AddMinutes($versions.Count * $versionIntervalMinutes)
+    # The installer job no longer runs the version sweep in its interactive session.
+    $installerAt = $firstVersionAt
     foreach ($line in (Get-InstallerMarkerLines -At $installerAt)) {
         $wholeTimeline.Add([pscustomobject]@{ at = $installerAt; line = $line })
     }
@@ -173,15 +170,32 @@ try {
     $wholeJobCompletedAt = $whole.now.AddMinutes($parentCleanupMinutes + $postStepMinutes)
     Assert-True ($wholeJobCompletedAt -lt $outerDeadline) 'The modeled whole job, including pre-step, conservative setup, parent cleanup, and post-step time, must stay inside the unchanged outer cap.'
     Assert-True ($whole.now -le $wholeDeadline.AddMinutes(25)) 'The whole sweep must remain inside the existing one-time reserve cap.'
-    $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop') +
-        @($versions | ForEach-Object { 'RELE_CI_STAGE=shared-' + $_ }) +
-        @('RELE_CI_STAGE=installer', 'RELE_CI_STAGE=installer-same-version-upgrade-start',
+    $expectedStages = @('RELE_CI_STAGE=owner-control', 'RELE_CI_STAGE=shared-actual-desktop', 'RELE_CI_STAGE=installer', 'RELE_CI_STAGE=installer-same-version-upgrade-start',
           'RELE_CI_STAGE=installer-same-version-upgrade-verified', 'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-start',
           'RELE_CI_STAGE=installer-panel-opt-out-preserve-opt-out-verified', 'RELE_CI_STAGE=installer-uninstall',
           'RELE_CI_STAGE=installer-uninstall-verified', 'RELE_CI_STAGE=installer-reinstall',
           'RELE_CI_STAGE=installer-reinstall-ready', 'RELE_CI_STAGE=installer-reinstall-owner-verified')
     foreach ($expected in $expectedStages) { Assert-True ($wholeLines -ccontains $expected) ('The whole-sweep timeline must retain ' + $expected + '.') }
     Assert-True ($wholeLines -ccontains 'Windows installer cleanup: complete') 'The synthetic installer must reach cleanup before child exit.'
+    . (Join-Path $PSScriptRoot '..\scripts\windows\canary-shared-shards.ps1')
+    foreach ($count in @(1, 19, 20, 21)) {
+        $indices = @(foreach ($shard in 0..3) { Get-CanarySharedIndices $count $shard })
+        Assert-True ($indices.Count -eq $count) 'Every version must be assigned once.'
+        Assert-True ((@($indices | Sort-Object) -join ',') -eq (@(0..($count - 1)) -join ',')) 'No version may be omitted or repeated.'
+        foreach ($shard in 0..3) {
+            $assigned = @(Get-CanarySharedIndices $count $shard)
+            Assert-True ($assigned.Count -le [Math]::Ceiling($count / 4.0)) 'Each shared fixture must remain bounded.'
+            $sharedDeadline = $gateStartedAt.AddMinutes(60)
+            $sharedExit = $gateStartedAt.AddMinutes($assigned.Count * $versionIntervalMinutes + 5)
+            $shared = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $sharedDeadline -ExitAt $sharedExit -Lines @()
+            Assert-True ($shared.result.completed -and -not $shared.result.installerReserveApplied) 'Each modeled shared shard must finish inside its own deadline without a reserve.'
+        }
+    }
+    foreach ($shard in @(-1, 4)) {
+        $rejected = $false
+        try { Get-CanarySharedIndices 19 $shard | Out-Null } catch { $rejected = $true }
+        Assert-True $rejected 'Invalid shard must be rejected.'
+    }
     Write-Output 'CANARY_WAIT_BEHAVIOR=passed'
 }
 finally {

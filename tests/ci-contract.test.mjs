@@ -444,7 +444,9 @@ test('ordinary events cannot select the write-scoped reusable build job', async(
  const jobs=[workflow.slice(start,releaseStart),workflow.slice(releaseStart,end)];
  const select=jobs.map(job=>new Function('github','inputs',`return (${job.match(/^    if: (.+)$/mu)?.[1]});`));
  const build=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
- const buildAllowed=new Function('github','inputs',`return (${build.match(/^    if: (.+)$/mu)?.[1]});`);
+ const buildCondition=build.match(/^    if: \$\{\{ (.+) \}\}$/mu)?.[1];
+ const evaluateBuild=new Function('github','inputs','needs','cancelled',`return (${buildCondition});`);
+ const buildAllowed=(github,inputs)=>evaluateBuild(github,inputs,{windows_sweep:{result:'success'}},()=>false);
  const releaseConditions=['Bind packages to this verified commit and run','Attest the exact verified build bytes','Upload verified packages directly to the prepared draft'].map(name=>{
   const start=build.indexOf(`name: ${name}\n`),end=build.indexOf('\n      - ',start+1);
   const step=build.slice(start,end<0?undefined:end);
@@ -463,14 +465,14 @@ test('ordinary events cannot select the write-scoped reusable build job', async(
   ['pull_request',false,'refs/pull/1/merge',true,[false,false]],
   ['push',true,'refs/heads/main',false,[false,false]],
  ]) {
-  const github={event_name:event,ref,event:{repository:{private:isPrivate}}};
+  const github={event_name:event,ref,event:{repository:{private:isPrivate},pull_request:{draft:false}}};
   assert.deepEqual(select.map(condition=>Boolean(condition(github,{release}))),want,`${event}, release=${release}, ref=${ref}, private=${isPrivate}`);
   for(const condition of releaseConditions) assert.equal(Boolean(buildAllowed(github,{release}) && condition(github,{release})),want[1],`release side effect on ${event}, release=${release}, ref=${ref}, private=${isPrivate}`);
  }
  const preparation=workflow.slice(workflow.indexOf('\n  prepare_release:\n'),workflow.indexOf('\n  verify:\n'));
  const prepare=new Function('github','inputs',`return (${preparation.match(/^    if: (.+)$/mu)?.[1]});`);
  for(const event of ['pull_request','push','workflow_dispatch']) for(const release of [false,true]) for(const ref of ['refs/heads/main','refs/heads/topic']) for(const isPrivate of [false,true]) {
-  const github={event_name:event,ref,event:{repository:{private:isPrivate}}};
+  const github={event_name:event,ref,event:{repository:{private:isPrivate},pull_request:{draft:false}}};
   assert.equal(Boolean(prepare(github,{release})),event==='workflow_dispatch' && release && ref==='refs/heads/main' && !isPrivate);
  }
  const permissions=job=>Object.fromEntries(job.match(/^    permissions:\n((?:      [\w-]+: \w+\n)+)/mu)[1].trim().split('\n').map(line=>line.trim().split(': ')));
@@ -919,7 +921,7 @@ test('Windows native proof failure details use only the existing bounded CI diag
  assert.match(source,/event:\s*'codex-native-proof-failure'/u);
 });
 test('the current signed Desktop backend is covered by every supported Codex probe', async()=>{
- const version='0.177.4';
+ const version='0.178.0-alpha.5';
  for(const file of ['../scripts/protocol-probe.py','../scripts/managed-protocol-probe.py','../scripts/shared-protocol-probe.py','../scripts/windows/ci-standard-user-canary.ps1']) {
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   assert.ok(source.includes(version),`${file} must test the current signed Desktop backend`);
@@ -978,7 +980,7 @@ test('actual Desktop CI provisions the verified MSIX before standard-user discov
  assert.match(provisioningStep,/Get-FileHash .*SHA256/u,'bind provisioning to the inspected package bytes');
  assert.match(provisioningStep,/Add-AppxProvisionedPackage -Online -PackagePath \$package -SkipLicense/u,'provision the package for new users on the disposable runner');
  assert.match(provisioningStep,/Get-AppxProvisionedPackage -Online/u,'verify the package is provisioned before creating the test user');
- assert.match(workflow,/cleanup desktop desktop_provision standard_user voice_windows/u,'require successful provisioning as part of the Windows CI gate');
+ assert.match(workflow,/cleanup desktop desktop_provision standard_user sweep_gate voice_windows/u,'require successful provisioning as part of the Windows CI gate');
  assert.doesNotMatch(canary,/Add-AppxPackage/u,'the ordinary-user canary must not install a packaged service');
  assert.match(canary,/Get-AppxPackage -Name \$name/u,'verify registration in the same user profile');
  assert.ok(canary.includes(').Hash.ToLowerInvariant() -ne $inventory.package.sha256'),'bind installation to the verified MSIX bytes');
