@@ -1103,6 +1103,8 @@ test('Windows parent failure prints only bounded shared-gate counts and states',
 test('shared Windows startup failure reports only an allowlisted driver stage', async()=>{
  const driver=await readFile(new URL('../scripts/probe-shared-codex.ts',import.meta.url),'utf8');
  const resolver=await readFile(new URL('../src/server/codex-shared.ts',import.meta.url),'utf8');
+ assert.ok(resolver.includes("reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution')"),'the Windows resolver must mark profile resolution before validation');
+ assert.ok(probe.includes("'windows-profile-resolution'") && canary.includes("'windows-profile-resolution'"),'retain the bounded profile stage through the report');
  const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(driver.includes('JSON.stringify({ action: command.action, stopped: true, runtimeProcessId: pid, backendAlive: alive(pid) })'),
@@ -1116,7 +1118,7 @@ test('shared Windows startup failure reports only an allowlisted driver stage', 
  assert.match(probe,/safe_engine_driver_stage\(value\.get\('probeStage'\)\)/u,'consume only allowlisted progress messages before the first driver response');
  assert.match(probe,/engine_driver_stage/u,'EOF diagnostics must retain the last accepted stage');
  assert.match(canary,/engineDriverStage -in @\('codex-connect'.*'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit'\)/u,'the Windows receipt must forward only allowlisted stages');
- for(const stage of ['windows-profile-resolution','windows-installation','windows-owner-status','windows-desktop-discovery','windows-desktop-selection','windows-package-preparation',
+ for(const stage of ['windows-installation','windows-owner-status','windows-desktop-discovery','windows-desktop-selection','windows-package-preparation',
   'windows-package-verification','windows-version-command','windows-owner-start','windows-owner-receipt','windows-owner-executable','windows-socket-verification']) {
   assert.ok(resolver.includes(`reportWindowsSharedProbeStage(env, '${stage}')`),`the Windows resolver must mark ${stage}`);
   assert.ok(probe.includes(`'${stage}'`),`the Python probe must retain ${stage}`);
