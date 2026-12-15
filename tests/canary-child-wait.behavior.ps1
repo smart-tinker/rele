@@ -74,7 +74,7 @@ try {
     Assert-True ($shared.result.exitOutcome -ceq 'nonzero') 'A shared child nonzero exit must be distinguishable from a timeout.'
     $missing = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
     Assert-True ($missing.outcome -ceq 'missing') 'An absent shared receipt must be reported.'
-    [IO.File]::WriteAllText($receiptPath, '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","result":"failed","stage":"shared-0.163.0","sharedProbeExitCode":7,"sharedProbeReportPresent":false,"private":"not-for-output"}')
+    [IO.File]::WriteAllText($receiptPath, '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","selfElevated":false,"result":"failed","stage":"shared-0.163.0","sharedProbeExitCode":7,"sharedProbeReportPresent":false,"private":"not-for-output"}')
     $failed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
     Assert-True ($failed.outcome -ceq 'valid' -and $failed.result -ceq 'failed') 'A valid failed shared receipt must be distinguishable.'
     Assert-True ($failed.stage -ceq 'shared-0.163.0' -and $failed.probeExit -ceq 'nonzero' -and $failed.reportPresent -eq $false) 'A verified receipt must retain only bounded probe evidence.'

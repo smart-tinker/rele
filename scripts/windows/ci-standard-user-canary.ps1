@@ -150,7 +150,9 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 $evidence.stage = 'shared-actual-desktop'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
                 & $marker.python (Join-Path $sourceRoot 'scripts\shared-protocol-probe.py') --desktop-bundle $marker.desktopBundle --desktop-inventory $marker.desktopInventory --expected-version $marker.desktopVersion --windows-app-template $applicationTemplate --windows-runtime packaged --report (Join-Path $env:RELE_TEST_REPORT_DIR 'shared-results-actual-desktop.json')
-                if ($LASTEXITCODE -ne 0) { throw 'The standard-user actual Desktop bootstrap gate failed.' }
+                $evidence.sharedProbeExitCode = $LASTEXITCODE
+                $evidence.sharedProbeReportPresent = [bool](Test-Path -LiteralPath (Join-Path $env:RELE_TEST_REPORT_DIR 'shared-results-actual-desktop.json') -PathType Leaf)
+                if ($evidence.sharedProbeExitCode -ne 0) { throw 'The standard-user actual Desktop bootstrap gate failed.' }
                 $evidence.gates += 'shared-actual-desktop'
                 $evidence.actualDesktopGui = $false
             }
@@ -161,7 +163,9 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 $version = $versions[$index]; $evidence.stage = 'shared-' + $version
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
                 & $marker.python (Join-Path $sourceRoot 'scripts\shared-protocol-probe.py') --codex-prefix $marker.prefixes[$index] --expected-version $version --windows-app-template $applicationTemplate --windows-runtime packaged --report (Join-Path $env:RELE_TEST_REPORT_DIR ('shared-results-' + $version + '.json'))
-                if ($LASTEXITCODE -ne 0) { throw ('The standard-user native shared gate failed for ' + $version + '.') }
+                $evidence.sharedProbeExitCode = $LASTEXITCODE
+                $evidence.sharedProbeReportPresent = [bool](Test-Path -LiteralPath (Join-Path $env:RELE_TEST_REPORT_DIR ('shared-results-' + $version + '.json')) -PathType Leaf)
+                if ($evidence.sharedProbeExitCode -ne 0) { throw ('The standard-user native shared gate failed for ' + $version + '.') }
                 $evidence.gates += 'shared-' + $version
             }
         }
@@ -273,6 +277,7 @@ if (Test-Path -LiteralPath $FixtureRoot) { throw 'Fixture directory already exis
 New-Item -ItemType Directory -Path $FixtureRoot | Out-Null
 $user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesStartedAt = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
 $installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null
+$sharedWait = $null; $sharedReceiptEvidence = $null
 $rdpSettingsChanged = $false; $serviceStartupChanged = $false; $serviceStarted = $false
 $operationalLogWasEnabled = $null; $operationalLogChanged = $false; $rdpClientLogWasEnabled = $null; $rdpClientLogChanged = $false
 $redirectorStartupChanged = $false; $redirectorStarted = $false
@@ -344,12 +349,10 @@ try {
         if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
         $child = Start-Process -FilePath $shell -ArgumentList $arguments -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $FixtureRoot -RedirectStandardOutput (Join-Path $FixtureRoot 'stdout.log') -RedirectStandardError (Join-Path $FixtureRoot 'stderr.log') -PassThru
         $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        $receipt = $null
+        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $sharedWait.completed -Receipt ([ref]$receipt)
         if (-not $sharedWait.completed) { throw 'The standard-user shared phase timed out.' }
-        if (-not (Test-Path -LiteralPath $resultPath)) {
-            throw ('The standard-user shared phase did not produce a receipt; ExitCode=' + $child.ExitCode + '.')
-        }
-        $receipt = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-        if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.phase -ne 'Shared') { throw 'Invalid standard-user shared phase receipt.' }
+        if ($sharedReceiptEvidence.outcome -ne 'valid') { throw 'The standard-user shared phase did not produce a valid receipt.' }
         $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
         if ($child.ExitCode -ne 0 -or $receipt.result -ne 'passed' -or $receipt.selfElevated -ne $false) { throw 'The standard-user native shared phase failed; see the bounded fixture report.' }
         $child.Dispose(); $child = $null
@@ -665,6 +668,11 @@ try {
             if ($result.phase -eq 'Installer' -and ($result.stage -in @('token', 'interactive-token', 'owner-control', 'owner-primitive', 'native-cleanup', 'desktop-appx-registration', 'shared-actual-desktop', 'installer', 'complete') -or [string]$result.stage -match '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$')) { $childStage = [string]$result.stage }
             $parentStage = if ($parentStage -in @('shared', 'rdp-session', 'installer')) { $parentStage } else { 'unknown' }
             $summary = [ordered]@{ stage = $parentStage; parentStage = $parentStage; childReceiptAvailable = $result.phase -eq 'Installer'; childStage = $childStage; reportAvailable = $false; sharedReportAvailable = $false }
+            if ($sharedWait) {
+                $summary.sharedWaitOutcome = $sharedWait.outcome
+                $summary.sharedChildExit = $sharedWait.exitOutcome
+                $summary.sharedReceipt = $sharedReceiptEvidence
+            }
             $summary.installerWaitOutcome = if ($installerWaitEvidence -and $installerWaitEvidence.outcome -in @('process-exited', 'deadline-expired')) { [string]$installerWaitEvidence.outcome } else { 'unknown' }
             $summary.installerReserveApplied = [bool]($installerWaitEvidence -and $installerWaitEvidence.installerReserveApplied)
             $summary.installerWaitRemainingMs = if ($installerWaitEvidence -and $installerWaitEvidence.remainingMs -is [int]) { [Math]::Max(0, [Math]::Min(11700000, [int]$installerWaitEvidence.remainingMs)) } else { 0 }
