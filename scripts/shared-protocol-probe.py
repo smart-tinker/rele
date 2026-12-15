@@ -138,6 +138,10 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if kind == 'windows-native-start' and value.get('phase') in (
+            'validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') and value.get('reason') in (
+            'uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'):
+        return {'kind': kind, 'phase': value['phase'], 'reason': value['reason']}
     if kind == 'windows-owner-start' and outcome in (
             'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
         return {'kind': 'windows-owner-start', 'outcome': outcome}

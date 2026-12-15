@@ -171,6 +171,29 @@ describe('Windows direct shared Codex', () => {
       } finally { output.mockRestore(); }
     });
 
+  it.each([
+    [{ status: 'uncertain', reasonCode: 'uncertain', startPhase: 'receipt-wait', path: 'private/path' }, true],
+    [{ status: 'refused', reasonCode: 'uncertain', startPhase: 'receipt-wait' }, false],
+    [{ status: 'uncertain', reasonCode: 'uncertain', startPhase: 'private' }, false],
+    [{ status: 'uncertain', reasonCode: 'private', startPhase: 'lock' }, false],
+  ])('projects only a recognized native start failure %j', async (failure, accepted) => {
+    const f = await windowsFixture(), original = f.run.getMockImplementation()!;
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    f.run.mockImplementation(async (command, args, ms, env) => args[0] === 'codex-start'
+      ? { code: 1, stdout: JSON.stringify(failure) } : original(command, args, ms, env));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      }).map(row => row.probeDiagnostic).filter(Boolean);
+      expect(rows.filter(row => row.kind === 'windows-native-start')).toEqual(accepted
+        ? [{ kind: 'windows-native-start', phase: 'receipt-wait', reason: 'uncertain' }] : []);
+      expect(JSON.stringify(rows)).not.toContain('private');
+    } finally { output.mockRestore(); }
+  });
+
   it('reports a bounded owner-executable nonzero exit without subprocess output', async () => {
     const f = await windowsFixture(), privateMarker = 'private-owner-executable-output';
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });

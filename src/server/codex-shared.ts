@@ -16,6 +16,8 @@ import { codexEnvironment, environmentValue, resolveCodexLaunch, type CodexLaunc
 
 const windowsOwnerExecutableOutcomes = ['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version', 'path-resolution-error', 'path-mismatch', 'other'] as const;
 type WindowsOwnerExecutableOutcome = typeof windowsOwnerExecutableOutcomes[number];
+const windowsNativeStartPhases = ['validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait'] as const;
+const windowsNativeStartReasons = ['uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'] as const;
 
 export class SharedCodexError extends Error {
   constructor(message: string, readonly code: string, readonly diagnosticOutcome?: WindowsOwnerExecutableOutcome) { super(message); this.name = 'SharedCodexError'; }
@@ -36,6 +38,7 @@ function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: Windo
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeStage }) + '\n');
 }
 type WindowsSharedProbeDiagnostic =
+  | { kind: 'windows-native-start'; phase: typeof windowsNativeStartPhases[number]; reason: typeof windowsNativeStartReasons[number] }
   | { kind: 'windows-owner-start'; outcome: 'timeout' | 'output-limit' | 'spawn-error' | 'nonzero-exit' | 'exit-unconfirmed' | 'invalid-receipt' | 'other' }
   | { kind: 'windows-owner-status'; outcome: 'command-failed' }
   | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' }
@@ -582,7 +585,18 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       throw error;
     });
     reportWindowsSharedProbeStage(env, 'windows-owner-receipt');
-    if (result.code !== 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: result.code === null ? 'exit-unconfirmed' : 'nonzero-exit' });
+    if (result.code !== 0) {
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: result.code === null ? 'exit-unconfirmed' : 'nonzero-exit' });
+      if (result.code === 1 && result.stdout.length <= 1024) {
+        try {
+          const failure = JSON.parse(result.stdout);
+          const phase = windowsNativeStartPhases.find(value => value === failure?.startPhase);
+          const reason = windowsNativeStartReasons.find(value => value === failure?.reasonCode);
+          if (phase && reason && failure.status === (reason === 'uncertain' ? 'uncertain' : 'refused'))
+            reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-native-start', phase, reason });
+        } catch { /* Unrecognized output is not diagnostic evidence. */ }
+      }
+    }
     const receipt = await validateReceipt(result, executable).catch(error => {
       if (result.code === 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: 'invalid-receipt' });
       throw error;

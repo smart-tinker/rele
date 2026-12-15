@@ -787,6 +787,8 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  ]);
  assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception|12345/u);
  const ownerRows=JSON.stringify([
+  {kind:'windows-native-start',phase:'receipt-wait',reason:'uncertain',message:'private failure',path:'private/path'},
+  {kind:'windows-native-start',phase:'private',reason:'uncertain'},
   {kind:'windows-owner-start',outcome:'invalid-receipt',message:'private failure',path:'private/path'},
   {kind:'windows-owner-executable',outcome:'exit-unconfirmed',message:'private failure',path:'private/path'},
   {kind:'windows-owner-executable',outcome:'unsupported-version',message:'private failure',path:'private/path'},
@@ -795,6 +797,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  const ownerResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ownerScript],{encoding:'utf8'});
  assert.equal(ownerResult.status,0,ownerResult.stderr);
  assert.deepEqual(JSON.parse(ownerResult.stdout.trim()),[
+  {kind:'windows-native-start',phase:'receipt-wait',reason:'uncertain'},
   {kind:'windows-owner-start',outcome:'invalid-receipt'},
   {kind:'windows-owner-executable',outcome:'exit-unconfirmed'},
   {kind:'windows-owner-executable',outcome:'unsupported-version'},
