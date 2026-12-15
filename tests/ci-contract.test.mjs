@@ -995,7 +995,7 @@ test('explicit Windows diagnostics reach only the isolated Rele driver', async()
  const childStart=canary.indexOf("if ($Mode -eq 'Child') {"),parentMarker=canary.indexOf('$marker = @{ nonce = $Nonce',childStart);
  assert.ok(childStart>=0 && parentMarker>childStart,'standard-user canary must define child and parent marker paths');
  const child=canary.slice(childStart,parentMarker),parent=canary.slice(parentMarker);
- assert.ok(parent.includes("[bool]($RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env.RELE_CI_SHARED_DIAGNOSTICS -eq '1')"),'serialize diagnostics only for explicit Desktop or shared shard gates');
+ assert.ok(parent.includes("[bool]($RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1')"),'serialize diagnostics only for explicit Desktop or shared shard gates');
  assert.match(child,/foreach \(\$entry in @\(Get-ChildItem Env:\)\) \{ Remove-Item[^}]+\}\s*\$env:SystemRoot[\s\S]*?if \(\[bool\]\$marker\.sharedDiagnostics\) \{\s*\$env:RELE_CI_SHARED_DIAGNOSTICS = '1'\s*\}/u,'restore only the explicit marker after the clean child environment is built');
  assert.doesNotMatch(baseEnv,/RELE_CI_SHARED_DIAGNOSTICS/u,'do not pass the diagnostic flag to every isolated child');
  assert.match(driver,/if os\.name == 'nt' and os\.environ\.get\('RELE_CI_SHARED_DIAGNOSTICS'\) == '1'/u,
@@ -1103,10 +1103,10 @@ test('Windows parent failure prints only bounded shared-gate counts and states',
 test('shared Windows startup failure reports only an allowlisted driver stage', async()=>{
  const driver=await readFile(new URL('../scripts/probe-shared-codex.ts',import.meta.url),'utf8');
  const resolver=await readFile(new URL('../src/server/codex-shared.ts',import.meta.url),'utf8');
- assert.ok(resolver.includes("reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution')"),'the Windows resolver must mark profile resolution before validation');
- assert.ok(probe.includes("'windows-profile-resolution'") && canary.includes("'windows-profile-resolution'"),'retain the bounded profile stage through the report');
  const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+ assert.ok(resolver.includes("reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution')"),'the Windows resolver must mark profile resolution before validation');
+ assert.ok(probe.includes("'windows-profile-resolution'") && canary.includes("'windows-profile-resolution'"),'retain the bounded profile stage through the report');
  assert.ok(driver.includes('JSON.stringify({ action: command.action, stopped: true, runtimeProcessId: pid, backendAlive: alive(pid) })'),
   'the close ACK must identify its command so a stale reply cannot be accepted');
  for(const stage of ['codex-connect','shared-codex-resolution','shared-codex-resolved','thread-catalog','engine-start','native-diagnostics','desktop-package-verification','ready'])
