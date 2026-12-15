@@ -995,7 +995,7 @@ test('explicit Windows diagnostics reach only the isolated Rele driver', async()
  const childStart=canary.indexOf("if ($Mode -eq 'Child') {"),parentMarker=canary.indexOf('$marker = @{ nonce = $Nonce',childStart);
  assert.ok(childStart>=0 && parentMarker>childStart,'standard-user canary must define child and parent marker paths');
  const child=canary.slice(childStart,parentMarker),parent=canary.slice(parentMarker);
- assert.ok(parent.includes("$RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env.RELE_CI_SHARED_DIAGNOSTICS -eq '1'"),'serialize diagnostics only for explicit Desktop or shared shard gates');
+ assert.ok(parent.includes("[bool]($RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env.RELE_CI_SHARED_DIAGNOSTICS -eq '1')"),'serialize diagnostics only for explicit Desktop or shared shard gates');
  assert.match(child,/foreach \(\$entry in @\(Get-ChildItem Env:\)\) \{ Remove-Item[^}]+\}\s*\$env:SystemRoot[\s\S]*?if \(\[bool\]\$marker\.sharedDiagnostics\) \{\s*\$env:RELE_CI_SHARED_DIAGNOSTICS = '1'\s*\}/u,'restore only the explicit marker after the clean child environment is built');
  assert.doesNotMatch(baseEnv,/RELE_CI_SHARED_DIAGNOSTICS/u,'do not pass the diagnostic flag to every isolated child');
  assert.match(driver,/if os\.name == 'nt' and os\.environ\.get\('RELE_CI_SHARED_DIAGNOSTICS'\) == '1'/u,
