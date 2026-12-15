@@ -1350,3 +1350,31 @@ test('native Goal docs preserve the issue #1 Slack write boundary', async () => 
  assert.match(slack,/не закрывает\s+issue #1/u);
  assert.match(native,/Issue #1\s+остаётся открытым/u);
 });
+
+
+test('interactive owner receipt rejects absent, foreign and mistyped session proof', async t => {
+ if(process.platform!=='win32') { t.skip('execute the production PowerShell receipt guard on Windows'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  '$tokens = $null; $errors = $null',
+  '$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:RELE_TEST_CANARY, [ref]$tokens, [ref]$errors)',
+  "if ($errors.Count) { throw 'Canary parse failed.' }",
+  "$guards = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if ($receipt.nonce') }, $true))",
+  "if ($guards.Count -ne 1) { throw 'Receipt guard not found.' }",
+  '$guard = [scriptblock]::Create($guards[0].Extent.Text)',
+  "$Nonce = 'nonce'; $sid = 'owner'; $marker = @{ rdpSessionId = 12 }",
+  "$receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }",
+  '& $guard',
+  "foreach ($case in @('missing-session', 'foreign-session', 'foreign-sid', 'wrong-nonce-case', 'string-session', 'string-elevation')) {",
+  "  $marker = @{ rdpSessionId = 12 }; $receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }",
+  "  switch ($case) { 'missing-session' { $marker.rdpSessionId = $null; $receipt.sessionId = $null }; 'foreign-session' { $receipt.sessionId = 13 }; 'foreign-sid' { $receipt.sid = 'other' }; 'wrong-nonce-case' { $receipt.nonce = 'NONCE' }; 'string-session' { $receipt.sessionId = '12' }; 'string-elevation' { $receipt.elevated = 'false' } }",
+  '  $accepted = $true; try { & $guard } catch { $accepted = $false }',
+  "  if ($accepted) { throw ('Invalid interactive receipt accepted: ' + $case) }",
+  '}'
+ ].join('\n');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+  encoding:'utf8',env:{...process.env,RELE_TEST_CANARY:fileURLToPath(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url))}
+ });
+ assert.equal(run.status,0,run.stderr);
+});
