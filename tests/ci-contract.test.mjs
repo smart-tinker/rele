@@ -746,6 +746,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'standard',result:'version-unconfirmed',executable:'private/path'},
    {source:'private-host',version:'0.1.2',result:'private result'},
   ],discoveryTruncated:true,message:'private failure'},
+  {kind:'windows-owner-start',outcome:'invalid-receipt',message:'private failure',path:'private/path'},
   {kind:'windows-owner-status',outcome:'command-failed',message:'private failure'},
   {kind:'windows-owner-readiness',outcome:'listener-not-ready',path:'private/path'},
   {kind:'windows-owner-executable',outcome:'timeout',message:'private failure',path:'private/path'},
@@ -764,6 +765,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {source:'desktop-install',version:'9.0.0',result:'unsupported-version'},
    {source:'standard',result:'version-unconfirmed'},
   ],discoveryTruncated:true},
+  {kind:'windows-owner-start',outcome:'invalid-receipt'},
   {kind:'windows-owner-status',outcome:'command-failed'},
   {kind:'windows-owner-readiness',outcome:'listener-not-ready'},
   {kind:'windows-owner-executable',outcome:'timeout'},
@@ -788,6 +790,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.deepEqual(JSON.parse(connectResult.stdout.trim()),{kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable'});
  assert.doesNotMatch(connectResult.stdout,/private|message|stderrTail|exception/u);
   const unknownInput=JSON.stringify([
+   {kind:'windows-owner-start',outcome:'private-outcome',path:'private/path'},
    {kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'},
    {kind:'windows-owner-executable',outcome:'private-outcome',path:'private/path'},
   ]);

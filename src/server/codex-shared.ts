@@ -36,6 +36,7 @@ function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: Windo
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeStage }) + '\n');
 }
 type WindowsSharedProbeDiagnostic =
+  | { kind: 'windows-owner-start'; outcome: 'timeout' | 'output-limit' | 'spawn-error' | 'nonzero-exit' | 'exit-unconfirmed' | 'invalid-receipt' | 'other' }
   | { kind: 'windows-owner-status'; outcome: 'command-failed' }
   | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' }
   | { kind: 'windows-owner-executable'; outcome: WindowsOwnerExecutableOutcome };
@@ -573,9 +574,18 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
     const deadline = Date.now() + timeoutMs;
     reportWindowsSharedProbeStage(env, 'windows-owner-start');
     const result = await run(path.join(installationDirectory, 'Rele.exe'), ['codex-start', '--quiet', '--codex-executable', executable, '--codex-home', home,
-      '--preserve-active'], timeoutMs, env);
+      '--preserve-active'], timeoutMs, env).catch(error => {
+      const outcome = error instanceof SharedCodexError && ['timeout', 'output-limit', 'spawn-error'].includes(error.diagnosticOutcome ?? '')
+        ? error.diagnosticOutcome as 'timeout' | 'output-limit' | 'spawn-error' : 'other';
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-receipt');
-    const receipt = await validateReceipt(result, executable);
+    if (result.code !== 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: result.code === null ? 'exit-unconfirmed' : 'nonzero-exit' });
+    const receipt = await validateReceipt(result, executable).catch(error => {
+      if (result.code === 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: 'invalid-receipt' });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-executable');
     let ownerExecutableOutcome: WindowsOwnerExecutableOutcome = 'other';
     try {
