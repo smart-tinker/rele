@@ -50,6 +50,7 @@ internal static class Rele
     private static string AppDirectory;
     private static string MaintenanceDirectory;
     private static Settings Config;
+    private static string CodexStartPhase = "validation";
     private sealed class MaintenanceException : InvalidOperationException
     {
         public readonly string ReasonCode;
@@ -262,7 +263,9 @@ internal static class Rele
             {
                 var refusal = error as MaintenanceException;
                 string reason = refusal == null ? "uncertain" : refusal.ReasonCode;
-                Console.Out.WriteLine(Json.Serialize(new Dictionary<string, object> { { "status", reason == "uncertain" ? "uncertain" : "refused" }, { "reasonCode", reason } }));
+                var response = new Dictionary<string, object> { { "status", reason == "uncertain" ? "uncertain" : "refused" }, { "reasonCode", reason } };
+                if (command == "codex-start") response["startPhase"] = CodexStartPhase;
+                Console.Out.WriteLine(Json.Serialize(response));
                 Console.Error.WriteLine(message);
             }
             else if (!options.ContainsKey("--quiet")) MessageBox.Show(message, "Rele", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1762,6 +1765,7 @@ internal static class Rele
 
     private static Dictionary<string, object> StartCodexWebSocket(string executable, string codexHome, bool preserveActive)
     {
+        CodexStartPhase = "profile";
         if (!Path.IsPathRooted(executable) || !Path.IsPathRooted(codexHome)) throw new InvalidOperationException("Backend и профиль Codex должны быть абсолютными путями.");
         executable = CanonicalPath(executable); codexHome = CanonicalPath(codexHome);
         if (!File.Exists(executable)) throw new InvalidOperationException("Не найден штатный backend Codex.");
@@ -1777,8 +1781,10 @@ internal static class Rele
         // A Desktop-only fresh install may not have opened its original profile yet.
         Directory.CreateDirectory(codexHome);
         string cache = Path.Combine(Config.DataDirectory, "codex-websocket-owners"); PrivateDirectory(cache);
+        CodexStartPhase = "lock";
         using (var operation = CodexOperationLock("start.lock"))
         {
+            CodexStartPhase = "existing-owner";
             // desktop-check can run in another process; merge its endpoint before any settings write.
             Config = ReadInstallationSettings();
             if (Config.OwnerSid != WindowsIdentity.GetCurrent().User.Value) throw new InvalidOperationException("Установка принадлежит другой учётной записи.");
@@ -1845,7 +1851,9 @@ internal static class Rele
                     try { portCheck.Start(); }
                     catch (SocketException) { throw new InvalidOperationException("Адрес подготовленного Codex занят; прежний backend автоматически не запускается."); }
                     finally { portCheck.Stop(); }
+                    CodexStartPhase = "task-run";
                     previousTask.Run(null);
+                    CodexStartPhase = "receipt-wait";
                     var successorWait = Stopwatch.StartNew();
                     while (successorWait.ElapsedMilliseconds < 15000)
                     {
@@ -1858,6 +1866,7 @@ internal static class Rele
                     throw new InvalidOperationException("Подготовленный Codex не подтвердил запуск; будущая задача сохранена без возврата к старому backend.");
                 }
             }
+            CodexStartPhase = "prepare";
             int port;
             if (String.IsNullOrEmpty(Config.CodexWebSocketEndpoint))
             {
@@ -1881,11 +1890,14 @@ internal static class Rele
                 if (old != null) TaskFolder().DeleteTask(previous.TaskName, 0);
             }
             SaveCodexWebSocketOwner(owner, directory);
+            CodexStartPhase = "register";
             RegisterCodexWebSocketTask(owner, directory);
             dynamic task = OwnedCodexWebSocketTask(TaskFolder(), owner, directory);
             string receiptFile = Path.Combine(directory, "receipt.json");
             if (File.Exists(receiptFile)) File.Delete(receiptFile);
+            CodexStartPhase = "task-run";
             task.Run(null);
+            CodexStartPhase = "receipt-wait";
             var wait = Stopwatch.StartNew();
             while (wait.ElapsedMilliseconds < 15000)
             {

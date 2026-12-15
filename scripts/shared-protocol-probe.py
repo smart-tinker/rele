@@ -27,7 +27,7 @@ import websockets
 from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
-VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4']
+VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5']
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which('node')
 DRIVER = REPO / 'scripts/probe-shared-codex.ts'
@@ -58,7 +58,7 @@ def safe_failure_code(error):
 def safe_engine_driver_stage(value):
     return value if value in ('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved',
                               'thread-catalog', 'engine-start', 'native-diagnostics',
-                              'desktop-package-verification', 'ready', 'windows-installation',
+                              'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation',
                               'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
                               'windows-package-preparation', 'windows-package-verification',
                               'windows-version-command', 'windows-owner-start', 'windows-owner-receipt',
@@ -138,6 +138,13 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if kind == 'windows-native-start' and value.get('phase') in (
+            'validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') and value.get('reason') in (
+            'uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'):
+        return {'kind': kind, 'phase': value['phase'], 'reason': value['reason']}
+    if kind == 'windows-owner-start' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+        return {'kind': 'windows-owner-start', 'outcome': outcome}
     if kind == 'windows-owner-status' and outcome in ('command-failed',):
         return {'kind': 'windows-owner-status', 'outcome': outcome}
     if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):

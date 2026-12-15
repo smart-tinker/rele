@@ -129,6 +129,24 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
+    def test_native_start_phase_is_allowlisted_and_redacted(self):
+        safe = load_helpers(self)['safe_engine_driver_diagnostic']
+        self.assertEqual(safe({'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain',
+                               'path': 'private/path', 'message': 'private failure'}),
+                         {'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain'})
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'private', 'reason': 'uncertain'}))
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'lock', 'reason': 'private'}))
+
+    def test_owner_start_diagnostic_is_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+        for outcome in ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+            self.assertEqual(helpers['safe_engine_driver_diagnostic']({
+                'kind': 'windows-owner-start', 'outcome': outcome, 'path': 'private/path', 'message': 'private failure',
+            }), {'kind': 'windows-owner-start', 'outcome': outcome})
+        self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
+            'kind': 'windows-owner-start', 'outcome': 'private-outcome',
+        }))
+
     def test_owner_executable_diagnostic_is_allowlisted_and_redacted(self):
         helpers = load_helpers(self)
         outcomes = ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version',

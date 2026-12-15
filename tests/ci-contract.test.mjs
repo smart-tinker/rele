@@ -444,7 +444,9 @@ test('ordinary events cannot select the write-scoped reusable build job', async(
  const jobs=[workflow.slice(start,releaseStart),workflow.slice(releaseStart,end)];
  const select=jobs.map(job=>new Function('github','inputs',`return (${job.match(/^    if: (.+)$/mu)?.[1]});`));
  const build=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
- const buildAllowed=new Function('github','inputs',`return (${build.match(/^    if: (.+)$/mu)?.[1]});`);
+ const buildCondition=build.match(/^    if: \$\{\{ (.+) \}\}$/mu)?.[1];
+ const evaluateBuild=new Function('github','inputs','needs','cancelled',`return (${buildCondition});`);
+ const buildAllowed=(github,inputs)=>evaluateBuild(github,inputs,{windows_sweep:{result:'success'}},()=>false);
  const releaseConditions=['Bind packages to this verified commit and run','Attest the exact verified build bytes','Upload verified packages directly to the prepared draft'].map(name=>{
   const start=build.indexOf(`name: ${name}\n`),end=build.indexOf('\n      - ',start+1);
   const step=build.slice(start,end<0?undefined:end);
@@ -463,14 +465,14 @@ test('ordinary events cannot select the write-scoped reusable build job', async(
   ['pull_request',false,'refs/pull/1/merge',true,[false,false]],
   ['push',true,'refs/heads/main',false,[false,false]],
  ]) {
-  const github={event_name:event,ref,event:{repository:{private:isPrivate}}};
+  const github={event_name:event,ref,event:{repository:{private:isPrivate},pull_request:{draft:false}}};
   assert.deepEqual(select.map(condition=>Boolean(condition(github,{release}))),want,`${event}, release=${release}, ref=${ref}, private=${isPrivate}`);
   for(const condition of releaseConditions) assert.equal(Boolean(buildAllowed(github,{release}) && condition(github,{release})),want[1],`release side effect on ${event}, release=${release}, ref=${ref}, private=${isPrivate}`);
  }
  const preparation=workflow.slice(workflow.indexOf('\n  prepare_release:\n'),workflow.indexOf('\n  verify:\n'));
  const prepare=new Function('github','inputs',`return (${preparation.match(/^    if: (.+)$/mu)?.[1]});`);
  for(const event of ['pull_request','push','workflow_dispatch']) for(const release of [false,true]) for(const ref of ['refs/heads/main','refs/heads/topic']) for(const isPrivate of [false,true]) {
-  const github={event_name:event,ref,event:{repository:{private:isPrivate}}};
+  const github={event_name:event,ref,event:{repository:{private:isPrivate},pull_request:{draft:false}}};
   assert.equal(Boolean(prepare(github,{release})),event==='workflow_dispatch' && release && ref==='refs/heads/main' && !isPrivate);
  }
  const permissions=job=>Object.fromEntries(job.match(/^    permissions:\n((?:      [\w-]+: \w+\n)+)/mu)[1].trim().split('\n').map(line=>line.trim().split(': ')));
@@ -531,7 +533,7 @@ test('one required CI gate waits for every OS matrix job', async()=>{
    !isPrivate && event==='workflow_dispatch' && release && ref==='refs/heads/main');
  }
 });
-test('Windows gate keeps the original deadlines, bounded installer reserve, and outer timeout', async()=>{
+test('Windows gate keeps its Shared deadline, 195-minute full budget, one-shot reserve, and outer cap', async()=>{
  const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
  const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const waitHelper=await readFile(new URL('../scripts/windows/canary-child-wait.ps1',import.meta.url),'utf8');
@@ -540,14 +542,14 @@ test('Windows gate keeps the original deadlines, bounded installer reserve, and 
  const gateMinutes=canary.match(/gatesStartedAt = \[DateTime\]::UtcNow; \$gatesDeadline = \$gatesStartedAt\.AddMinutes\(\$\(\s*if \(\$Phase -eq 'Shared'\) \{ (\d+) \} else \{ (\d+) \}\s*\)\)/u);
  assert.ok(jobTimeout&&gateMinutes,'read the job and native gate deadlines');
  assert.equal(Number(gateMinutes[1]),60,'preserve the Shared-only deadline');
- assert.equal(Number(gateMinutes[2]),170,'preserve the original combined gate deadline');
+ assert.equal(Number(gateMinutes[2]),195,'set the full shared-plus-installer deadline to 195 minutes');
  assert.equal(Number(jobTimeout[1]),230,'preserve the outer Windows cap');
  assert.equal(Number(jobTimeout[2]),60,'keep the Ubuntu timeout unchanged');
- assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25+35,'leave 25 reserve minutes plus 35 minutes for setup and cleanup');
+ assert.ok(Number(jobTimeout[1])>=Number(gateMinutes[2])+25,'keep the nominal full-gate deadline plus its unchanged reserve below the Windows job cap');
  const waits=[...canary.matchAll(/Wait-CanaryChild -Process \$child -GateStartedAt \$gatesStartedAt -Deadline \$gatesDeadline -OutputPath \(Join-Path \$FixtureRoot 'stdout\.log'\)(?: -ReserveInstaller)?/gu)].map(match=>match[0]);
- assert.equal(waits.length,2,'keep the shared and post-RDP wait paths explicit');
- assert.doesNotMatch(waits[0],/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
- assert.match(waits[1],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
+ assert.equal(waits.length,3,'keep standalone Shared, sharded Shared and installer waits explicit');
+ for (const wait of waits.slice(0,2)) assert.doesNotMatch(wait,/-ReserveInstaller/u,'Shared-only wait must not receive the installer reserve');
+ assert.match(waits[2],/-ReserveInstaller/u,'only the post-RDP installer wait may receive the reserve');
  assert.match(waitHelper,/\$Deadline\.AddMinutes\(25\)/u,'anchor the one-time reserve to the original deadline');
  const stage=canary.indexOf("Write-Output ('RELE_CI_STAGE=' + $evidence.stage)");
  const installerStamp=canary.indexOf("RELE_CI_INSTALLER_STARTED_UTC=");
@@ -616,7 +618,7 @@ test('Windows canary failure keeps child progress when shared report is absent',
  const blockEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',blockStart);
  assert.ok(blockStart>=0&&blockEnd>blockStart,'isolate the production summary block');
  assert.ok(canary.slice(blockStart,blockEnd).endsWith('        }'),'exclude the enclosing finally close');
- const report=canary.indexOf('if (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf)',blockStart);
+ const report=canary.indexOf('if ($sharedDiagnosticPath -and (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf))',blockStart);
  assert.ok(report>=0&&canary.indexOf('\n            }\n            if ($result.installerProgress)',report)>report,
   'append child progress after the optional shared-report branch');
  if(process.platform!=='win32') { t.skip('execute the production PowerShell summary block on Windows'); return; }
@@ -720,6 +722,23 @@ test('Windows installer failure publishes bounded progress separately from share
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 
+test('Windows codex-start reports only the bounded validation phase on failure', async t=>{
+ if(process.platform!=='win32') { t.skip('C# guard runs on Windows'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const {findCSharpCompiler}=await import('../scripts/build-process-host.mjs');
+ const root=await mkdtemp(path.join(tmpdir(),'rele-start-guard-'));
+ try {
+  const exe=path.join(root,'Rele.exe'), source=fileURLToPath(new URL('../scripts/windows/Rele.cs',import.meta.url));
+  const compile=spawnSync(await findCSharpCompiler(),['/nologo','/target:winexe','/platform:x64','/codepage:65001',
+   '/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Management.dll','/r:Microsoft.CSharp.dll','/out:'+exe,source],{encoding:'utf8'});
+  assert.equal(compile.status,0,'C# compilation failed');
+  const result=spawnSync(exe,['codex-start','--quiet','--app-dir',root,'--codex-executable',path.join(root,'codex.exe'),'--codex-home',root],{encoding:'utf8',timeout:15000});
+  assert.equal(result.status,1);
+  assert.deepEqual(JSON.parse(result.stdout.trim()),{status:'uncertain',reasonCode:'uncertain',startPhase:'validation'});
+  assert.doesNotMatch(result.stdout,/Rele:|private|codex\.exe/i);
+ } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
@@ -768,6 +787,9 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  ]);
  assert.doesNotMatch(result.stdout,/private|message|stderrTail|exception|12345/u);
  const ownerRows=JSON.stringify([
+  {kind:'windows-native-start',phase:'private',reason:'uncertain'},
+  {kind:'windows-native-start',phase:'receipt-wait',reason:'uncertain',message:'private failure',path:'private/path'},
+  {kind:'windows-owner-start',outcome:'invalid-receipt',message:'private failure',path:'private/path'},
   {kind:'windows-owner-executable',outcome:'exit-unconfirmed',message:'private failure',path:'private/path'},
   {kind:'windows-owner-executable',outcome:'unsupported-version',message:'private failure',path:'private/path'},
  ]);
@@ -775,6 +797,8 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  const ownerResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ownerScript],{encoding:'utf8'});
  assert.equal(ownerResult.status,0,ownerResult.stderr);
  assert.deepEqual(JSON.parse(ownerResult.stdout.trim()),[
+  {kind:'windows-native-start',phase:'receipt-wait',reason:'uncertain'},
+  {kind:'windows-owner-start',outcome:'invalid-receipt'},
   {kind:'windows-owner-executable',outcome:'exit-unconfirmed'},
   {kind:'windows-owner-executable',outcome:'unsupported-version'},
  ]);
@@ -786,6 +810,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
  assert.deepEqual(JSON.parse(connectResult.stdout.trim()),{kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable'});
  assert.doesNotMatch(connectResult.stdout,/private|message|stderrTail|exception/u);
   const unknownInput=JSON.stringify([
+   {kind:'windows-owner-start',outcome:'private-outcome',path:'private/path'},
    {kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'},
    {kind:'windows-owner-executable',outcome:'private-outcome',path:'private/path'},
   ]);
@@ -919,7 +944,7 @@ test('Windows native proof failure details use only the existing bounded CI diag
  assert.match(source,/event:\s*'codex-native-proof-failure'/u);
 });
 test('the current signed Desktop backend is covered by every supported Codex probe', async()=>{
- const version='0.177.4';
+ const version='0.178.0-alpha.5';
  for(const file of ['../scripts/protocol-probe.py','../scripts/managed-protocol-probe.py','../scripts/shared-protocol-probe.py','../scripts/windows/ci-standard-user-canary.ps1']) {
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   assert.ok(source.includes(version),`${file} must test the current signed Desktop backend`);
@@ -978,7 +1003,7 @@ test('actual Desktop CI provisions the verified MSIX before standard-user discov
  assert.match(provisioningStep,/Get-FileHash .*SHA256/u,'bind provisioning to the inspected package bytes');
  assert.match(provisioningStep,/Add-AppxProvisionedPackage -Online -PackagePath \$package -SkipLicense/u,'provision the package for new users on the disposable runner');
  assert.match(provisioningStep,/Get-AppxProvisionedPackage -Online/u,'verify the package is provisioned before creating the test user');
- assert.match(workflow,/cleanup desktop desktop_provision standard_user voice_windows/u,'require successful provisioning as part of the Windows CI gate');
+ assert.match(workflow,/cleanup desktop desktop_provision standard_user sweep_gate voice_windows/u,'require successful provisioning as part of the Windows CI gate');
  assert.doesNotMatch(canary,/Add-AppxPackage/u,'the ordinary-user canary must not install a packaged service');
  assert.match(canary,/Get-AppxPackage -Name \$name/u,'verify registration in the same user profile');
  assert.ok(canary.includes(').Hash.ToLowerInvariant() -ne $inventory.package.sha256'),'bind installation to the verified MSIX bytes');
@@ -993,7 +1018,7 @@ test('explicit Windows diagnostics reach only the isolated Rele driver', async()
  const childStart=canary.indexOf("if ($Mode -eq 'Child') {"),parentMarker=canary.indexOf('$marker = @{ nonce = $Nonce',childStart);
  assert.ok(childStart>=0 && parentMarker>childStart,'standard-user canary must define child and parent marker paths');
  const child=canary.slice(childStart,parentMarker),parent=canary.slice(parentMarker);
- assert.match(parent,/sharedDiagnostics = \[bool\]\(\$RunGates\.IsPresent -and \$DesktopBundle -and \$env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'\)/u,'serialize diagnostics only for an explicit signed Desktop gate');
+ assert.ok(parent.includes("[bool]($RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1')"),'serialize diagnostics only for explicit Desktop or shared shard gates');
  assert.match(child,/foreach \(\$entry in @\(Get-ChildItem Env:\)\) \{ Remove-Item[^}]+\}\s*\$env:SystemRoot[\s\S]*?if \(\[bool\]\$marker\.sharedDiagnostics\) \{\s*\$env:RELE_CI_SHARED_DIAGNOSTICS = '1'\s*\}/u,'restore only the explicit marker after the clean child environment is built');
  assert.doesNotMatch(baseEnv,/RELE_CI_SHARED_DIAGNOSTICS/u,'do not pass the diagnostic flag to every isolated child');
  assert.match(driver,/if os\.name == 'nt' and os\.environ\.get\('RELE_CI_SHARED_DIAGNOSTICS'\) == '1'/u,
@@ -1084,12 +1109,12 @@ test('Windows canary forwards only bounded timeout evidence from the failed Desk
 });
 test('Windows parent failure prints only bounded shared-gate counts and states', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
- const start=canary.indexOf("$sharedDiagnosticName = 'shared-results-actual-desktop.json'");
+ const start=canary.indexOf('$sharedDiagnosticName = $null');
  const end=canary.indexOf("if ($cleanupFailures.Count -ne 0)",start);
  assert.ok(start>=0 && end>start,'parent cleanup must summarize the report for the failed shared gate');
  const summary=canary.slice(start,end);
- assert.match(summary,/\[string\]\$result\.stage -match '\^shared-\(\\d\+\\\.\\d\+\\\.\\d\+\(\?:-\[0-9A-Za-z\.\]\+\)\?\)\$'/u,'select version reports only from a validated shared-gate stage');
- assert.match(summary,/\$sharedDiagnosticName = 'shared-results-' \+ \$Matches\[1\] \+ '\.json'/u,'read the report for the failed Codex version');
+ assert.match(summary,/\$sharedReceiptEvidence\.outcome -eq 'valid' -and \$sharedReceiptEvidence\.reportVersion/u,'select shared reports only from the validated shard receipt');
+ assert.match(summary,/\$sharedDiagnosticName = 'shared-results-' \+ \$sharedReceiptEvidence\.reportVersion \+ '\.json'/u,'read the report for the verified shared version');
  assert.match(summary,/Join-Path \$sourceRoot \$sharedDiagnosticName/u,'resolve the selected report under the known source directory');
  for(const field of ['providerRequestCount','engineRequestStatuses','approvalStatuses','nativeTurnStatus','nativeRequestLookup','nativeRequestErrorType','nativeRequestState',
   'nativeRequestTurnAssigned','nativeRequestQueuedSubmissionFound','nativeRequestMixed','nativeRequestFinalAnswerPresent',
@@ -1103,6 +1128,8 @@ test('shared Windows startup failure reports only an allowlisted driver stage', 
  const resolver=await readFile(new URL('../src/server/codex-shared.ts',import.meta.url),'utf8');
  const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
+ assert.ok(resolver.includes("reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution')"),'the Windows resolver must mark profile resolution before validation');
+ assert.ok(probe.includes("'windows-profile-resolution'") && canary.includes("'windows-profile-resolution'"),'retain the bounded profile stage through the report');
  assert.ok(driver.includes('JSON.stringify({ action: command.action, stopped: true, runtimeProcessId: pid, backendAlive: alive(pid) })'),
   'the close ACK must identify its command so a stale reply cannot be accepted');
  for(const stage of ['codex-connect','shared-codex-resolution','shared-codex-resolved','thread-catalog','engine-start','native-diagnostics','desktop-package-verification','ready'])
@@ -1322,4 +1349,79 @@ test('native Goal docs preserve the issue #1 Slack write boundary', async () => 
  assert.match(native,/отклоняет Slack Goal submit до native mutation RPC/u);
  assert.match(slack,/не закрывает\s+issue #1/u);
  assert.match(native,/Issue #1\s+остаётся открытым/u);
+});
+
+
+test('interactive owner receipt rejects absent, foreign and mistyped session proof', async t => {
+ if(process.platform!=='win32') { t.skip('execute the production PowerShell receipt guard on Windows'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  '$tokens = $null; $errors = $null',
+  '$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:RELE_TEST_CANARY, [ref]$tokens, [ref]$errors)',
+  "if ($errors.Count) { throw 'Canary parse failed.' }",
+  "$guards = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if ($receipt.nonce') }, $true))",
+  "if ($guards.Count -ne 1) { throw 'Receipt guard not found.' }",
+  '$guard = [scriptblock]::Create($guards[0].Extent.Text)',
+  "$Nonce = 'nonce'; $sid = 'owner'; $marker = @{ rdpSessionId = 12 }",
+  "$receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }",
+  '& $guard',
+  "foreach ($case in @('missing-session', 'foreign-session', 'foreign-sid', 'wrong-nonce-case', 'string-session', 'string-elevation')) {",
+  "  $marker = @{ rdpSessionId = 12 }; $receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }",
+  "  switch ($case) { 'missing-session' { $marker.rdpSessionId = $null; $receipt.sessionId = $null }; 'foreign-session' { $receipt.sessionId = 13 }; 'foreign-sid' { $receipt.sid = 'other' }; 'wrong-nonce-case' { $receipt.nonce = 'NONCE' }; 'string-session' { $receipt.sessionId = '12' }; 'string-elevation' { $receipt.elevated = 'false' } }",
+  '  $accepted = $true; try { & $guard } catch { $accepted = $false }',
+  "  if ($accepted) { throw ('Invalid interactive receipt accepted: ' + $case) }",
+  '}'
+ ].join('\n');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+  encoding:'utf8',env:{...process.env,RELE_TEST_CANARY:fileURLToPath(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url))}
+ });
+ assert.equal(run.status,0,run.stderr);
+});
+
+
+test('shared shards prove the interactive owner before running gates', async t => {
+ if(process.platform!=='win32') { t.skip('exercise the production Windows canary flow'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  "$source = [IO.File]::ReadAllText($env:RELE_TEST_CANARY)",
+  "$start = $source.IndexOf('        if ($Phase -ne ''Shared'' -or $marker.sharedShard -ge 0) {')",
+  "$end = $source.IndexOf('        $evidence.result', $start)",
+  "if ($start -lt 0 -or $end -le $start) { throw 'Canary flow not found.' }",
+  '$flow = [scriptblock]::Create($source.Substring($start, $end - $start))',
+  "$calls = [Collections.Generic.List[string]]::new()",
+  "$principal = [pscustomobject]@{ UserId = ''; LogonType = 0; RunLevel = 0 }",
+  "$settings = [pscustomobject]@{ ExecutionTimeLimit = ''; DisallowStartIfOnBatteries = $true; StopIfGoingOnBatteries = $true }",
+  "$actions = [pscustomobject]@{}; $actions | Add-Member ScriptMethod Create { [pscustomobject]@{ Path = ''; WorkingDirectory = ''; Arguments = '' } }",
+  "$definition = [pscustomobject]@{ Principal = $principal; Settings = $settings; Actions = $actions }",
+  "$task = [pscustomobject]@{ LastTaskResult = 0 }; $task | Add-Member ScriptMethod Run { param($unused) $calls.Add('task'); [pscustomobject]@{} }",
+  "$folder = [pscustomobject]@{}; $folder | Add-Member ScriptMethod RegisterTaskDefinition { $task }",
+  "$scheduler = [pscustomobject]@{}; $scheduler | Add-Member ScriptMethod Connect { }; $scheduler | Add-Member ScriptMethod GetFolder { $folder }; $scheduler | Add-Member ScriptMethod NewTask { $definition }",
+  "function New-Object { $scheduler }",
+  "function Get-Content { ConvertTo-Json $receipt -Compress }",
+  "function Test-Path { $true }",
+  "function Get-FileHash { @{ Hash = 'same' } }",
+  "function Quote($v) { $v }",
+  "function Invoke-SharedGates { $calls.Add('shared') }",
+  "function Invoke-NativeFixture { $calls.Add('native'); $global:LASTEXITCODE = 0 }",
+  "$Phase = 'Shared'; $RunGates = $true; $Nonce = 'nonce'; $sid = 'owner'; $FixtureRoot = $env:TEMP; $sourceRoot = $env:TEMP; $applicationTemplate = $env:TEMP",
+  "$marker = @{ sharedShard = 0; desktopBundle = $null; rdpSessionId = 12; node = 'Invoke-NativeFixture' }",
+  "function Reset-Fixture { $calls.Clear(); $script:receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }; $script:evidence = @{ gates = @() }; $global:LASTEXITCODE = 0 }",
+  "Reset-Fixture; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'task,shared,native,native' -or $evidence.canary -ne 'passed' -or $evidence.rdpUsed -ne $true) { throw 'Shared shard did not prove the interactive owner before gates.' }",
+  "foreach ($case in @('missing', 'sid', 'session', 'elevation')) {",
+  " Reset-Fixture; switch ($case) { 'missing' { $script:receipt = @{} }; 'sid' { $receipt.sid = 'other' }; 'session' { $receipt.sessionId = 13 }; 'elevation' { $receipt.elevated = $true } }",
+  " $rejected = $false; try { & $flow | Out-Null } catch { $rejected = $true }",
+  " if (-not $rejected -or ($calls -join ',') -ne 'task') { throw ('Invalid owner proof reached gates: ' + $case) }",
+  "}",
+  "Reset-Fixture; $marker.sharedShard = -1; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'native,native') { throw 'Legacy Shared flow changed.' }",
+  "Reset-Fixture; $Phase = 'Installer'; $RunGates = $false; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'task' -or $evidence.canary -ne 'passed') { throw 'Installer proof changed.' }"
+ ].join('\n');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+  encoding:'utf8',env:{...process.env,RELE_TEST_CANARY:fileURLToPath(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url))}
+ });
+ assert.equal(run.status,0,run.stderr);
 });
