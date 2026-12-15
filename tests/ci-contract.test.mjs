@@ -618,7 +618,7 @@ test('Windows canary failure keeps child progress when shared report is absent',
  const blockEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',blockStart);
  assert.ok(blockStart>=0&&blockEnd>blockStart,'isolate the production summary block');
  assert.ok(canary.slice(blockStart,blockEnd).endsWith('        }'),'exclude the enclosing finally close');
- const report=canary.indexOf('if (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf)',blockStart);
+ const report=canary.indexOf('if ($sharedDiagnosticPath -and (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf))',blockStart);
  assert.ok(report>=0&&canary.indexOf('\n            }\n            if ($result.installerProgress)',report)>report,
   'append child progress after the optional shared-report branch');
  if(process.platform!=='win32') { t.skip('execute the production PowerShell summary block on Windows'); return; }
@@ -1086,12 +1086,12 @@ test('Windows canary forwards only bounded timeout evidence from the failed Desk
 });
 test('Windows parent failure prints only bounded shared-gate counts and states', async()=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
- const start=canary.indexOf("$sharedDiagnosticName = 'shared-results-actual-desktop.json'");
+ const start=canary.indexOf('$sharedDiagnosticName = $null');
  const end=canary.indexOf("if ($cleanupFailures.Count -ne 0)",start);
  assert.ok(start>=0 && end>start,'parent cleanup must summarize the report for the failed shared gate');
  const summary=canary.slice(start,end);
- assert.match(summary,/\[string\]\$result\.stage -match '\^shared-\(\\d\+\\\.\\d\+\\\.\\d\+\(\?:-\[0-9A-Za-z\.\]\+\)\?\)\$'/u,'select version reports only from a validated shared-gate stage');
- assert.match(summary,/\$sharedDiagnosticName = 'shared-results-' \+ \$Matches\[1\] \+ '\.json'/u,'read the report for the failed Codex version');
+ assert.match(summary,/\$sharedReceiptEvidence\.outcome -eq 'valid' -and \$sharedReceiptEvidence\.reportVersion/u,'select shared reports only from the validated shard receipt');
+ assert.match(summary,/\$sharedDiagnosticName = 'shared-results-' \+ \$sharedReceiptEvidence\.reportVersion \+ '\.json'/u,'read the report for the verified shared version');
  assert.match(summary,/Join-Path \$sourceRoot \$sharedDiagnosticName/u,'resolve the selected report under the known source directory');
  for(const field of ['providerRequestCount','engineRequestStatuses','approvalStatuses','nativeTurnStatus','nativeRequestLookup','nativeRequestErrorType','nativeRequestState',
   'nativeRequestTurnAssigned','nativeRequestQueuedSubmissionFound','nativeRequestMixed','nativeRequestFinalAnswerPresent',
