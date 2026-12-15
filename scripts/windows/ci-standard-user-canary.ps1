@@ -170,22 +170,6 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             }
         }
         if ($Phase -ne 'Shared' -or $marker.sharedShard -ge 0) {
-            $evidence.stage = 'owner-primitive'
-            Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
-            if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath (Join-Path $applicationTemplate 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash) { throw 'Source and packaged ProcessHost bytes differ.' }
-            & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-codex-owner.mjs')
-            if ($LASTEXITCODE -ne 0) { throw 'The standard-user ProcessHost primitive gate failed.' }
-            $evidence.gates += 'owner-primitive'
-            $evidence.actualDesktopGui = $false
-            if (-not $marker.desktopBundle) {
-                $evidence.stage = 'native-cleanup'
-                Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
-                & $marker.node (Join-Path $sourceRoot 'scripts\probe-installer-cleanup.mjs') --native
-                if ($LASTEXITCODE -ne 0) { throw 'The standard-user native stop/workdir cleanup gate failed.' }
-                $evidence.gates += 'native-cleanup'
-            }
-        } else {
             $evidence.stage = 'interactive-token'
             Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
             $scheduler = New-Object -ComObject 'Schedule.Service'; $scheduler.Connect(); $folder = $scheduler.GetFolder('\')
@@ -211,6 +195,22 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             $evidence.rdpUsed = $true
         }
         if ($Phase -eq 'Shared') {
+            $evidence.stage = 'owner-primitive'
+            Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+            if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath (Join-Path $applicationTemplate 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash) { throw 'Source and packaged ProcessHost bytes differ.' }
+            & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-codex-owner.mjs')
+            if ($LASTEXITCODE -ne 0) { throw 'The standard-user ProcessHost primitive gate failed.' }
+            $evidence.gates += 'owner-primitive'
+            $evidence.actualDesktopGui = $false
+            if (-not $marker.desktopBundle) {
+                $evidence.stage = 'native-cleanup'
+                Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+                & $marker.node (Join-Path $sourceRoot 'scripts\probe-installer-cleanup.mjs') --native
+                if ($LASTEXITCODE -ne 0) { throw 'The standard-user native stop/workdir cleanup gate failed.' }
+                $evidence.gates += 'native-cleanup'
+            }
+        } else {
             if ($marker.sharedShard -ge 0) { Invoke-SharedGates }
             $evidence.stage = 'owner-primitive'
             Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
