@@ -1378,3 +1378,50 @@ test('interactive owner receipt rejects absent, foreign and mistyped session pro
  });
  assert.equal(run.status,0,run.stderr);
 });
+
+
+test('shared shards prove the interactive owner before running gates', async t => {
+ if(process.platform!=='win32') { t.skip('exercise the production Windows canary flow'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  "$source = [IO.File]::ReadAllText($env:RELE_TEST_CANARY)",
+  "$start = $source.IndexOf('        if ($Phase -ne ''Shared'' -or $marker.sharedShard -ge 0) {')",
+  '$end = $source.IndexOf("        \x24evidence.result = \'passed\'; \x24evidence.stage = \'complete\'", $start)',
+  "if ($start -lt 0 -or $end -le $start) { throw 'Canary flow not found.' }",
+  '$flow = [scriptblock]::Create($source.Substring($start, $end - $start))',
+  "$calls = [Collections.Generic.List[string]]::new()",
+  "$principal = [pscustomobject]@{ UserId = ''; LogonType = 0; RunLevel = 0 }",
+  "$settings = [pscustomobject]@{ ExecutionTimeLimit = ''; DisallowStartIfOnBatteries = $true; StopIfGoingOnBatteries = $true }",
+  "$actions = [pscustomobject]@{}; $actions | Add-Member ScriptMethod Create { [pscustomobject]@{ Path = ''; WorkingDirectory = ''; Arguments = '' } }",
+  "$definition = [pscustomobject]@{ Principal = $principal; Settings = $settings; Actions = $actions }",
+  "$task = [pscustomobject]@{ LastTaskResult = 0 }; $task | Add-Member ScriptMethod Run { param($unused) $calls.Add('task'); [pscustomobject]@{} }",
+  "$folder = [pscustomobject]@{}; $folder | Add-Member ScriptMethod RegisterTaskDefinition { $task }",
+  "$scheduler = [pscustomobject]@{}; $scheduler | Add-Member ScriptMethod Connect { }; $scheduler | Add-Member ScriptMethod GetFolder { $folder }; $scheduler | Add-Member ScriptMethod NewTask { $definition }",
+  "function New-Object { $scheduler }",
+  "function Get-Content { ConvertTo-Json $receipt -Compress }",
+  "function Test-Path { $true }",
+  "function Get-FileHash { @{ Hash = 'same' } }",
+  "function Quote($v) { $v }",
+  "function Invoke-SharedGates { $calls.Add('shared') }",
+  "function Invoke-NativeFixture { $calls.Add('native'); $global:LASTEXITCODE = 0 }",
+  "$Phase = 'Shared'; $RunGates = $true; $Nonce = 'nonce'; $sid = 'owner'; $FixtureRoot = $env:TEMP; $sourceRoot = $env:TEMP; $applicationTemplate = $env:TEMP",
+  "$marker = @{ sharedShard = 0; desktopBundle = $null; rdpSessionId = 12; node = 'Invoke-NativeFixture' }",
+  "function Reset-Fixture { $calls.Clear(); $script:receipt = @{ nonce = 'nonce'; sid = 'owner'; elevated = $false; sessionId = 12 }; $script:evidence = @{ gates = @() }; $global:LASTEXITCODE = 0 }",
+  "Reset-Fixture; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'task,shared,native,native' -or $evidence.canary -ne 'passed' -or $evidence.rdpUsed -ne $true) { throw 'Shared shard did not prove the interactive owner before gates.' }",
+  "foreach ($case in @('missing', 'sid', 'session', 'elevation')) {",
+  " Reset-Fixture; switch ($case) { 'missing' { $script:receipt = @{} }; 'sid' { $receipt.sid = 'other' }; 'session' { $receipt.sessionId = 13 }; 'elevation' { $receipt.elevated = $true } }",
+  " $rejected = $false; try { & $flow | Out-Null } catch { $rejected = $true }",
+  " if (-not $rejected -or ($calls -join ',') -ne 'task') { throw ('Invalid owner proof reached gates: ' + $case) }",
+  "}",
+  "Reset-Fixture; $marker.sharedShard = -1; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'native,native') { throw 'Legacy Shared flow changed.' }",
+  "Reset-Fixture; $Phase = 'Installer'; $RunGates = $false; & $flow | Out-Null",
+  "if (($calls -join ',') -ne 'task' -or $evidence.canary -ne 'passed') { throw 'Installer proof changed.' }"
+ ].join('\n');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+  encoding:'utf8',env:{...process.env,RELE_TEST_CANARY:fileURLToPath(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url))}
+ });
+ assert.equal(run.status,0,run.stderr);
+});
