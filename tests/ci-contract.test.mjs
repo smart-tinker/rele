@@ -722,6 +722,23 @@ test('Windows installer failure publishes bounded progress separately from share
  } finally { await rm(rootDir,{recursive:true,force:true}); }
 });
 
+test('Windows codex-start reports only the bounded validation phase on failure', async t=>{
+ if(process.platform!=='win32') { t.skip('C# guard runs on Windows'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const {findCSharpCompiler}=await import('../scripts/build-process-host.mjs');
+ const root=await mkdtemp(path.join(tmpdir(),'rele-start-guard-'));
+ try {
+  const exe=path.join(root,'Rele.exe'), source=fileURLToPath(new URL('../scripts/windows/Rele.cs',import.meta.url));
+  const compile=spawnSync(await findCSharpCompiler(),['/nologo','/target:winexe','/platform:x64','/codepage:65001',
+   '/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Management.dll','/r:Microsoft.CSharp.dll','/out:'+exe,source],{encoding:'utf8'});
+  assert.equal(compile.status,0,'C# compilation failed');
+  const result=spawnSync(exe,['codex-start','--quiet','--app-dir',root,'--codex-executable',path.join(root,'codex.exe'),'--codex-home',root],{encoding:'utf8',timeout:15000});
+  assert.equal(result.status,1);
+  assert.deepEqual(JSON.parse(result.stdout.trim()),{status:'uncertain',reasonCode:'uncertain',startPhase:'validation'});
+  assert.doesNotMatch(result.stdout,/Rele:|private|codex\.exe/i);
+ } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
