@@ -40,6 +40,9 @@ function Get-SafeEngineDriverDiagnostics {
                 kind = 'windows-desktop-candidates'; candidates = $candidates.ToArray()
                 discovered = $discovered.ToArray(); discoveryTruncated = $truncated
             })
+        } elseif ($diagnostic.kind -ceq 'windows-owner-start' -and $diagnostic.outcome -is [string] -and
+            $diagnostic.outcome -cin @('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other')) {
+            $safe.Add([ordered]@{ kind = 'windows-owner-start'; outcome = [string]$diagnostic.outcome })
         } elseif ($diagnostic.kind -ceq 'windows-owner-status' -and $diagnostic.outcome -is [string] -and
             $diagnostic.outcome -cin @('command-failed')) {
             $safe.Add([ordered]@{ kind = 'windows-owner-status'; outcome = [string]$diagnostic.outcome })

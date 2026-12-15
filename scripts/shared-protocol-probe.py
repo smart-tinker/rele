@@ -138,6 +138,9 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if kind == 'windows-owner-start' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+        return {'kind': 'windows-owner-start', 'outcome': outcome}
     if kind == 'windows-owner-status' and outcome in ('command-failed',):
         return {'kind': 'windows-owner-status', 'outcome': outcome}
     if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):
