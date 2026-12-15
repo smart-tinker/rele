@@ -188,7 +188,13 @@ try {
             $sharedDeadline = $gateStartedAt.AddMinutes(60)
             $sharedExit = $gateStartedAt.AddMinutes($assigned.Count * $versionIntervalMinutes + 5)
             $shared = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $sharedDeadline -ExitAt $sharedExit -Lines @()
-            Assert-True ($shared.result.completed -and -not $shared.result.installerReserveApplied) 'Each modeled shared shard must finish inside its own deadline without a reserve.'
+            Assert-True (-not $shared.result.installerReserveApplied) 'Shared shards must never apply the installer reserve.'
+            if ($count -eq $versions.Count) { Assert-True ($sharedExit -lt $sharedDeadline) 'Every current version must fit its shared shard budget.' }
+            if ($sharedExit -lt $sharedDeadline) {
+                Assert-True $shared.result.completed 'A modeled shard inside its deadline must finish.'
+            } else {
+                Assert-True (-not $shared.result.completed -and $shared.result.outcome -eq 'deadline-expired') 'An oversized modeled shard must expire at its own deadline.'
+            }
         }
     }
     foreach ($shard in @(-1, 4)) {
