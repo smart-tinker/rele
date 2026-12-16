@@ -40,6 +40,13 @@ function Get-SafeEngineDriverDiagnostics {
                 kind = 'windows-desktop-candidates'; candidates = $candidates.ToArray()
                 discovered = $discovered.ToArray(); discoveryTruncated = $truncated
             })
+        } elseif ($diagnostic.kind -is [string] -and $diagnostic.kind -ceq 'windows-native-start' -and
+            $diagnostic.phase -is [string] -and $diagnostic.phase -cin @('validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') -and
+            $diagnostic.reason -is [string] -and $diagnostic.reason -cin @('uncertain', 'busy', 'clients-open', 'unsupported-diagnostics')) {
+            $safe.Add([ordered]@{ kind = 'windows-native-start'; phase = [string]$diagnostic.phase; reason = [string]$diagnostic.reason })
+        } elseif ($diagnostic.kind -ceq 'windows-owner-start' -and $diagnostic.outcome -is [string] -and
+            $diagnostic.outcome -cin @('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other')) {
+            $safe.Add([ordered]@{ kind = 'windows-owner-start'; outcome = [string]$diagnostic.outcome })
         } elseif ($diagnostic.kind -ceq 'windows-owner-status' -and $diagnostic.outcome -is [string] -and
             $diagnostic.outcome -cin @('command-failed')) {
             $safe.Add([ordered]@{ kind = 'windows-owner-status'; outcome = [string]$diagnostic.outcome })
@@ -52,4 +59,20 @@ function Get-SafeEngineDriverDiagnostics {
         }
     }
     return $safe.ToArray()
+}
+
+function Get-SafeNativeStartFailure {
+    param([object]$Diagnostic)
+    if (-not $Diagnostic -or $Diagnostic.operation -cnotin @('start', 'restart')) { return $null }
+    $exitCode = $null
+    if (($Diagnostic.exitCode -is [int] -or $Diagnostic.exitCode -is [long]) -and
+        [long]$Diagnostic.exitCode -ge -2147483648 -and [long]$Diagnostic.exitCode -le 4294967295) {
+        $exitCode = [long]$Diagnostic.exitCode
+    }
+    return [ordered]@{
+        operation = [string]$Diagnostic.operation
+        exitCode = $exitCode
+        status = if ($Diagnostic.status -cin @('uncertain', 'refused')) { [string]$Diagnostic.status } else { 'unknown' }
+        reasonCode = if ($Diagnostic.reasonCode -cin @('uncertain', 'clients-open', 'unsupported-diagnostics', 'busy')) { [string]$Diagnostic.reasonCode } else { 'unknown' }
+    }
 }

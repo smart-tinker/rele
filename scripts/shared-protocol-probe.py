@@ -27,7 +27,7 @@ import websockets
 from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
-VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4']
+VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5']
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which('node')
 DRIVER = REPO / 'scripts/probe-shared-codex.ts'
@@ -58,12 +58,16 @@ def safe_failure_code(error):
 def safe_engine_driver_stage(value):
     return value if value in ('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved',
                               'thread-catalog', 'engine-start', 'native-diagnostics',
-                              'desktop-package-verification', 'ready', 'windows-installation',
+                              'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation',
                               'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
                               'windows-package-preparation', 'windows-package-verification',
                               'windows-version-command', 'windows-owner-start', 'windows-owner-receipt',
                               'windows-owner-executable', 'windows-socket-verification',
                               'engine-close-request', 'engine-close-ack', 'engine-close-process-exit') else None
+
+
+def safe_engine_driver_operation(value):
+    return value if value in ('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'snapshot-process', 'ingest', 'other') else 'other'
 
 
 def safe_failure_location(error):
@@ -90,6 +94,28 @@ def public_failure_location(value):
             and isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 100000:
         return {'function': function, 'line': line}
     return None
+
+
+# shortcut: 4 KiB stdout envelope, revisit if the native failure JSON contract grows.
+def safe_native_start_failure(operation, exit_code, output):
+    if operation not in ('start', 'restart'):
+        return None
+    details = {}
+    if isinstance(output, (bytes, str)) and len(output) <= 4096:
+        try:
+            details = json.loads(output)
+        except (TypeError, ValueError):
+            pass
+    if not isinstance(details, dict):
+        details = {}
+    return {
+        'operation': operation,
+        'exitCode': max(-(2**31), min(2**32 - 1, exit_code))
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
+        'status': details.get('status') if details.get('status') in ('uncertain', 'refused') else 'unknown',
+        'reasonCode': details.get('reasonCode') if details.get('reasonCode') in (
+            'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+    }
 
 
 def safe_engine_driver_diagnostic(value):
@@ -138,6 +164,13 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if kind == 'windows-native-start' and value.get('phase') in (
+            'validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') and value.get('reason') in (
+            'uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'):
+        return {'kind': kind, 'phase': value['phase'], 'reason': value['reason']}
+    if kind == 'windows-owner-start' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+        return {'kind': 'windows-owner-start', 'outcome': outcome}
     if kind == 'windows-owner-status' and outcome in ('command-failed',):
         return {'kind': 'windows-owner-status', 'outcome': outcome}
     if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):
@@ -303,9 +336,23 @@ def public_console_report(report):
     failure_code = report.get('failureCode')
     if failure_code in ('native-background-terminals-not-empty', 'native-cancellation-queue-not-empty', 'engine-driver-exited-before-response'):
         output['failureCode'] = failure_code
+    native_failure = report.get('nativeStartFailure')
+    if isinstance(native_failure, dict) and native_failure.get('operation') in ('start', 'restart'):
+        native_exit = native_failure.get('exitCode')
+        output['nativeStartFailure'] = {
+            'operation': native_failure['operation'],
+            'exitCode': max(-(2**31), min(2**32 - 1, native_exit))
+                if isinstance(native_exit, int) and not isinstance(native_exit, bool) else None,
+            'status': native_failure.get('status') if native_failure.get('status') in ('uncertain', 'refused') else 'unknown',
+            'reasonCode': native_failure.get('reasonCode') if native_failure.get('reasonCode') in (
+                'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+        }
     driver_stage = safe_engine_driver_stage(report.get('engineDriverStage'))
     if driver_stage:
         output['engineDriverStage'] = driver_stage
+    operation = report.get('engineDriverOperation')
+    if operation is not None:
+        output['engineDriverOperation'] = safe_engine_driver_operation(operation)
     diagnostics = report.get('engineDriverDiagnostics')
     if isinstance(diagnostics, list):
         safe_diagnostics = [safe_engine_driver_diagnostic(item) for item in diagnostics[-4:]]
@@ -530,7 +577,25 @@ class EngineDriver:
         await self.process.stdin.drain()
         # Cancellation may repeat Windows generation proofs, each with 30-second subprocess limits.
         timeout = ENGINE_CANCEL_READ_TIMEOUT_SECONDS if action == 'cancel' else ENGINE_WAIT_READ_TIMEOUT_SECONDS if action == 'wait' else ENGINE_READ_TIMEOUT_SECONDS
-        return await self.read(timeout)
+        operation = 'other'
+        if action == 'cancel':
+            operation = 'cancel'
+        elif action == 'wait':
+            if fields.get('status') == 'running':
+                operation = 'wait-running'
+            elif fields.get('status') == 'waiting_approval':
+                operation = 'wait-approval'
+            elif 'status' not in fields:
+                operation = 'wait-completion'
+        elif action == 'snapshot' and 'processId' in fields:
+            operation = 'snapshot-process'
+        elif action == 'ingest':
+            operation = 'ingest'
+        try:
+            return await self.read(timeout)
+        except Exception as error:
+            error.engine_driver_operation = operation
+            raise
 
     async def close(self):
         if self.process.returncode is None:
@@ -809,6 +874,8 @@ else { console.log(JSON.stringify(stopInstallerCodex(target))); }
             process = await spawn([str(fixture['application'] / 'Rele.exe'), 'codex-start', '--quiet',
                 '--codex-executable', str(executable), '--codex-home', env['CODEX_HOME']], env, root)
             output = await output_and_exit(process, 45)
+            if process.returncode != 0:
+                report['nativeStartFailure'] = safe_native_start_failure(operation, process.returncode, output)
             assert process.returncode == 0, (operation, errors[-10:])
             receipt = json.loads(output)
             assert receipt['status'] in ('started', 'alreadyRunning') and receipt['codexHome'] == env['CODEX_HOME']
@@ -1515,6 +1582,9 @@ enabled=false
         driver_stage = safe_engine_driver_stage(getattr(error, 'engine_driver_stage', None))
         if driver_stage:
             report['engineDriverStage'] = driver_stage
+        driver_operation = getattr(error, 'engine_driver_operation', None)
+        if driver_operation is not None:
+            report['engineDriverOperation'] = safe_engine_driver_operation(driver_operation)
         diagnostics = getattr(error, 'engine_driver_diagnostics', None)
         if isinstance(diagnostics, list):
             report['engineDriverDiagnostics'] = diagnostics

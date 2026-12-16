@@ -3,12 +3,13 @@ import asyncio
 import json
 import pathlib
 import re
+import sys
 import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'scripts/shared-protocol-probe.py'
-HELPERS = {'safe_shell_start_evidence', 'shell_start_evidence', 'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
+HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_operation', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'safe_native_start_failure', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver', 'safe_shell_start_evidence', 'shell_start_evidence'}
 
 
 def load_helpers(test):
@@ -16,12 +17,64 @@ def load_helpers(test):
     functions = [node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in HELPERS]
     missing = HELPERS - {function.name for function in functions}
     test.assertEqual(missing, set(), f'missing testable cleanup diagnostics: {sorted(missing)}')
-    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1}
+    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1, 'ENGINE_WAIT_READ_TIMEOUT_SECONDS': 1, 'ENGINE_CANCEL_READ_TIMEOUT_SECONDS': 1}
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(PROBE), 'exec'), namespace)
     return namespace
 
 
 class CleanupDiagnostics(unittest.TestCase):
+    def test_native_start_failure_reports_only_synthetic_operation_exit_and_reason(self):
+        helpers = load_helpers(self)
+        self.assertTrue('safe_native_start_failure' in helpers, 'native start failure classifier is missing')
+
+        async def observe(operation, status, reason_code, exit_code):
+            encoded = json.dumps({
+                'status': status,
+                'reasonCode': reason_code,
+                'message': 'private child detail',
+                'path': 'C:\\\\private\\\\fixture',
+            })
+            program = 'import sys; sys.stdout.write(sys.argv[1]); sys.exit(int(sys.argv[2]))'
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', program, encoded, str(exit_code),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, _ = await process.communicate()
+            self.assertEqual(process.returncode, exit_code)
+            failure = helpers['safe_native_start_failure'](operation, process.returncode, stdout)
+            return helpers['public_console_report']({
+                'result': 'failed',
+                'failureType': 'AssertionError',
+                'nativeStartFailure': failure,
+                'exception': 'private child detail',
+                'stderrTail': ['private child detail at C:\\\\private\\\\fixture'],
+            })
+
+        async def run():
+            start = await observe('start', 'uncertain', 'uncertain', 17)
+            restart = await observe('restart', 'refused', 'clients-open', 23)
+            unknown = helpers['safe_native_start_failure']('start', 31, b'private malformed child output')
+            unknown_reason = helpers['safe_native_start_failure'](
+                'restart', 29, json.dumps({'status': 'refused', 'reasonCode': 'private-path:C:\\fixture'}).encode())
+            self.assertEqual(start['nativeStartFailure'], {
+                'operation': 'start', 'exitCode': 17, 'status': 'uncertain', 'reasonCode': 'uncertain',
+            })
+            self.assertEqual(restart['nativeStartFailure'], {
+                'operation': 'restart', 'exitCode': 23, 'status': 'refused', 'reasonCode': 'clients-open',
+            })
+            self.assertEqual(unknown, {
+                'operation': 'start', 'exitCode': 31, 'status': 'unknown', 'reasonCode': 'unknown',
+            })
+            self.assertEqual(unknown_reason, {
+                'operation': 'restart', 'exitCode': 29, 'status': 'refused', 'reasonCode': 'unknown',
+            })
+            self.assertIsNone(helpers['safe_native_start_failure']('stop', 17, b'{}'))
+            for report in (start, restart):
+                serialized = json.dumps(report)
+                for private in ('private child detail', 'C:\\\\private', 'exception', 'stderrTail', 'path', 'message'):
+                    self.assertNotIn(private, serialized)
+
+        asyncio.run(run())
+
     def test_failure_location_reports_only_probe_function_and_line(self):
         helpers = load_helpers(self)
 
@@ -84,6 +137,82 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
+    def test_command_eof_reports_only_bounded_operation_and_keeps_cleanup_separate(self):
+        helpers = load_helpers(self)
+
+        class Stdin:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, value):
+                self.writes.append(value)
+
+            async def drain(self):
+                return None
+
+        class Process:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_eof()
+                self.stdin = Stdin()
+                self.returncode = 17
+
+        cases = (
+            ('wait', {'status': 'running', 'threadId': 'PRIVATE_THREAD'}, 'wait-running'),
+            ('wait', {'status': 'waiting_approval', 'requestId': 'PRIVATE_APPROVAL'}, 'wait-approval'),
+            ('wait', {}, 'wait-completion'),
+            ('cancel', {'requestId': 'PRIVATE_REQUEST'}, 'cancel'),
+            ('snapshot', {}, 'other'),
+            ('snapshot', {'processId': 4242}, 'snapshot-process'),
+            ('ingest', {'platform': 'slack', 'eventId': 'PRIVATE_EVENT', 'text': 'PRIVATE_PARAMETER'}, 'ingest'),
+            ('private-dispatch-operation', {'requestId': 'PRIVATE_REQUEST', 'text': 'PRIVATE_PARAMETER'}, 'other'),
+        )
+
+        async def run():
+            for action, fields, expected_operation in cases:
+                process = Process()
+                driver = helpers['EngineDriver'](process)
+                with self.assertRaises(RuntimeError) as raised:
+                    await driver.command(action, **fields)
+                self.assertEqual(len(process.stdin.writes), 1)
+                self.assertEqual(json.loads(process.stdin.writes[0]), {'action': action, **fields})
+
+                error = raised.exception
+                cleanup_errors = []
+
+                async def fail_cleanup():
+                    raise AssertionError('PRIVATE_CLEANUP_DETAIL')
+
+                await helpers['record_cleanup_error'](
+                    cleanup_errors, 'engine.close', 'engine-driver-process', fail_cleanup, 101, 202)
+                report = helpers['public_console_report']({
+                    'result': 'failed',
+                    'failureType': helpers['safe_error_type'](error),
+                    'failureCode': helpers['safe_failure_code'](error),
+                    'engineDriverExitCode': getattr(error, 'engine_driver_exit_code', None),
+                    'engineDriverOperation': getattr(error, 'engine_driver_operation', None),
+                    'cleanupErrors': cleanup_errors,
+                    'exception': 'PRIVATE_PRIMARY_DETAIL',
+                    'requestId': 'PRIVATE_REQUEST',
+                    'threadId': 'PRIVATE_THREAD',
+                })
+                self.assertEqual(report.get('engineDriverOperation'), expected_operation)
+                self.assertEqual(report['failureCode'], 'engine-driver-exited-before-response')
+                self.assertEqual(report['engineDriverExitCode'], 17)
+                self.assertEqual(report['cleanupErrors'][0]['operation'], 'engine.close')
+                self.assertEqual(report['cleanupErrors'][0]['errorType'], 'AssertionError')
+                serialized = json.dumps(report)
+                for private in ('PRIVATE_', 'private-dispatch-operation', 'requestId', 'threadId'):
+                    self.assertNotIn(private, serialized)
+
+            for invalid_operation in ('private-dispatch-operation', 'WAIT-RUNNING'):
+                unknown = helpers['public_console_report']({
+                    'result': 'failed', 'engineDriverOperation': invalid_operation})
+                self.assertEqual(unknown.get('engineDriverOperation'), 'other')
+                self.assertNotIn(invalid_operation, json.dumps(unknown))
+
+        asyncio.run(run())
+
     def test_startup_eof_reports_only_allowlisted_connect_candidate_status_and_readiness_diagnostics(self):
         helpers = load_helpers(self)
 
@@ -128,6 +257,24 @@ class CleanupDiagnostics(unittest.TestCase):
                 self.assertNotIn(private, serialized)
 
         asyncio.run(read_eof())
+
+    def test_native_start_phase_is_allowlisted_and_redacted(self):
+        safe = load_helpers(self)['safe_engine_driver_diagnostic']
+        self.assertEqual(safe({'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain',
+                               'path': 'private/path', 'message': 'private failure'}),
+                         {'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain'})
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'private', 'reason': 'uncertain'}))
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'lock', 'reason': 'private'}))
+
+    def test_owner_start_diagnostic_is_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+        for outcome in ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+            self.assertEqual(helpers['safe_engine_driver_diagnostic']({
+                'kind': 'windows-owner-start', 'outcome': outcome, 'path': 'private/path', 'message': 'private failure',
+            }), {'kind': 'windows-owner-start', 'outcome': outcome})
+        self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
+            'kind': 'windows-owner-start', 'outcome': 'private-outcome',
+        }))
 
     def test_owner_executable_diagnostic_is_allowlisted_and_redacted(self):
         helpers = load_helpers(self)
