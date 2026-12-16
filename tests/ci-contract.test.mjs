@@ -752,6 +752,7 @@ test('Windows canary forwards bounded driver operation from a versioned shared r
   const script=[
    '$ErrorActionPreference = "Stop"',
    '$RunGates = $true',
+   '$script:CodexVersions = @("0.174.0-alpha.17")',
    '$Phase = "Installer"',
    '$installerReceiptOutcome = "verified"',
    '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
