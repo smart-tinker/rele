@@ -11,8 +11,56 @@ on:
         default: ''
 
 jobs:
+  windows_sweep:
+    if: github.event.repository.private == false && (!github.event.pull_request.draft) && (!inputs.release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    name: Windows shared sweep ${{ matrix.shard }}
+    runs-on: windows-2025
+    timeout-minutes: 230
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+      - run: npm ci
+      - run: npm run build
+      - run: npm run package
+      - name: Install isolated shared fixtures
+        env:
+          SWEEP_SHARD: ${{ matrix.shard }}
+        run: |
+          python -m pip install -r scripts/protocol-requirements.txt
+          versions=$(node --input-type=module -e "import { SUPPORTED_CODEX_VERSIONS as v } from './src/shared/codex-runtime.ts'; console.log(v.join(' '))")
+          index=0
+          for version in $versions; do
+            if [ "$index" -eq 0 ] || [ "$((index % 4))" -eq "$SWEEP_SHARD" ]; then
+              npm install --prefix "$RUNNER_TEMP/codex-probe-$version" --ignore-scripts --no-audit --no-fund --no-package-lock "@openai/codex@$version"
+            fi
+            index=$((index + 1))
+          done
+      - name: Verify isolated standard-user shared shard
+        shell: pwsh
+        env:
+          SWEEP_SHARD: ${{ matrix.shard }}
+          RELE_CI_SHARED_DIAGNOSTICS: '1'
+        run: ./scripts/windows/ci-standard-user-canary.ps1 -RunGates -Phase Shared -SharedShard ([int]$env:SWEEP_SHARD)
+
   verify:
-    if: github.event.repository.private == false && (!inputs.release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    needs: [windows_sweep]
+    if: ${{ !cancelled() && github.event.repository.private == false && (!inputs.release || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && (needs.windows_sweep.result == 'success' || (github.event.pull_request.draft && needs.windows_sweep.result == 'skipped')) }}
     name: ${{ github.event.pull_request.draft && 'Fast' || 'Verify' }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2025' && 230 || 60 }}
@@ -44,7 +92,7 @@ jobs:
       - name: Verify cleanup diagnostics are safe and preserve the primary error
         id: cleanup_diagnostics
         run: python tests/ci-cleanup-diagnostics.py
-      - run: node --test tests/ci-contract.test.mjs tests/managed-probe-wait.node.mjs
+      - run: node --test tests/ci-contract.test.mjs tests/managed-probe-wait.node.mjs tests/windows-sweep-contract.test.mjs
         id: ci_contract
       - run: npm test
         id: unit
@@ -83,13 +131,20 @@ jobs:
         if: env.FULL == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
+          . ./scripts/windows/ci-desktop-subcommand.ps1
           $desktopRoot = Join-Path $env:RUNNER_TEMP 'desktop-native-gate'
-          & ./scripts/windows/probe-desktop-package.ps1 -OutputDirectory $desktopRoot -PrepareNativeGate
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-windows-codex-owner.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/smoke-windows-desktop-tools-pipe.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath (Join-Path $desktopRoot 'desktop-package-inventory.json') -Command {
+            & ./scripts/windows/probe-desktop-package.ps1 -OutputDirectory $desktopRoot -PrepareNativeGate
+          }
+          if ($exitCode -ne 0) { exit $exitCode }
+          $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'owner-smoke' -Command {
+            node scripts/smoke-windows-codex-owner.mjs
+          }
+          if ($exitCode -ne 0) { exit $exitCode }
+          $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-tools-pipe' -Command {
+            node scripts/smoke-windows-desktop-tools-pipe.mjs
+          }
+          if ($exitCode -ne 0) { exit $exitCode }
       - name: Provision the signed Desktop package for disposable users
         id: desktop_provision
         if: env.FULL == 'true' && runner.os == 'Windows'
@@ -118,7 +173,7 @@ jobs:
         shell: pwsh
         run: |
           $desktopRoot = Join-Path $env:RUNNER_TEMP 'desktop-native-gate'
-          & ./scripts/windows/ci-standard-user-canary.ps1 -RunGates -DesktopBundle (Join-Path $desktopRoot 'payload') -DesktopInventory (Join-Path $desktopRoot 'desktop-package-inventory.json') -DesktopPackage (Join-Path $desktopRoot 'downloads/ChatGPT-x64.msix')
+          & ./scripts/windows/ci-standard-user-canary.ps1 -RunGates -InstallerWithoutSweep -DesktopBundle (Join-Path $desktopRoot 'payload') -DesktopInventory (Join-Path $desktopRoot 'desktop-package-inventory.json') -DesktopPackage (Join-Path $desktopRoot 'downloads/ChatGPT-x64.msix')
       - name: Verify the real Debian package and systemd lifecycle
         id: debian
         if: env.FULL == 'true' && runner.os == 'Linux'
@@ -170,11 +225,17 @@ jobs:
       - name: Verify the real production UI and HTTP API
         id: ui
         run: node scripts/smoke-ui.mjs
+      - name: Require successful Windows shared sweep
+        id: sweep_gate
+        if: env.FULL == 'true' && runner.os == 'Windows'
+        env:
+          SWEEP_RESULT: ${{ needs.windows_sweep.result }}
+        run: test "$SWEEP_RESULT" = success
       - name: Require every applicable check
         if: always()
         env:
           STEPS: ${{ toJSON(steps) }}
-          REQUIRED: install types ci_contract unit build browser_install browser ui cleanup_diagnostics ${{ env.FULL == 'true' && 'fixture native_controls package protocol managed voice_fixture' || '' }} ${{ env.FULL == 'true' && runner.os == 'Linux' && 'debian shared voice_linux' || '' }} ${{ env.FULL == 'true' && runner.os == 'Windows' && 'cleanup desktop desktop_provision standard_user voice_windows' || '' }}
+          REQUIRED: install types ci_contract unit build browser_install browser ui cleanup_diagnostics ${{ env.FULL == 'true' && 'fixture native_controls package protocol managed voice_fixture' || '' }} ${{ env.FULL == 'true' && runner.os == 'Linux' && 'debian shared voice_linux' || '' }} ${{ env.FULL == 'true' && runner.os == 'Windows' && 'cleanup desktop desktop_provision standard_user sweep_gate voice_windows' || '' }}
         run: node scripts/ci.mjs steps
       - name: Bind packages to this verified commit and run
         if: github.event_name == 'workflow_dispatch' && inputs.release

@@ -14,21 +14,35 @@ import { defaultDataDirectory, isLocalCodexHome, isLocalSocketPath } from './con
 import { compareCodexInstallations, discoverCodex } from './codex-discovery.js';
 import { codexEnvironment, environmentValue, resolveCodexLaunch, type CodexLaunch } from './codex-launch.js';
 
+const windowsOwnerExecutableOutcomes = ['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version', 'path-resolution-error', 'path-mismatch', 'other'] as const;
+type WindowsOwnerExecutableOutcome = typeof windowsOwnerExecutableOutcomes[number];
+const windowsNativeStartPhases = ['validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait'] as const;
+const windowsNativeStartReasons = ['uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'] as const;
+
 export class SharedCodexError extends Error {
-  constructor(message: string, readonly code: string) { super(message); this.name = 'SharedCodexError'; }
+  constructor(message: string, readonly code: string, readonly diagnosticOutcome?: WindowsOwnerExecutableOutcome) { super(message); this.name = 'SharedCodexError'; }
 }
 
 interface CommandResult { stdout: string; code: number | null }
+const codexVersionToken = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+function versionCheckOutcome(code: number | null, version: string | undefined): WindowsOwnerExecutableOutcome {
+  if (code === null) return 'exit-unconfirmed';
+  if (code !== 0) return 'nonzero-exit';
+  return version && codexVersionToken.test(version) ? 'unsupported-version' : 'invalid-output';
+}
 type WindowsSharedProbeStage =
-  | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
+  | 'windows-profile-resolution' | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
   | 'windows-package-preparation' | 'windows-package-verification' | 'windows-version-command'
   | 'windows-owner-start' | 'windows-owner-receipt' | 'windows-owner-executable' | 'windows-socket-verification';
 function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: WindowsSharedProbeStage): void {
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeStage }) + '\n');
 }
 type WindowsSharedProbeDiagnostic =
+  | { kind: 'windows-native-start'; phase: typeof windowsNativeStartPhases[number]; reason: typeof windowsNativeStartReasons[number] }
+  | { kind: 'windows-owner-start'; outcome: 'timeout' | 'output-limit' | 'spawn-error' | 'nonzero-exit' | 'exit-unconfirmed' | 'invalid-receipt' | 'other' }
   | { kind: 'windows-owner-status'; outcome: 'command-failed' }
-  | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' };
+  | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' }
+  | { kind: 'windows-owner-executable'; outcome: WindowsOwnerExecutableOutcome };
 function reportWindowsSharedProbeDiagnostic(env: NodeJS.ProcessEnv, probeDiagnostic: WindowsSharedProbeDiagnostic): void {
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeDiagnostic }) + '\n');
 }
@@ -61,18 +75,18 @@ async function runSharedCommand(command: string, args: string[], timeoutMs: numb
       clearTimeout(timer);
       error ? reject(error) : resolve({ stdout, code });
     };
-    const fail = () => {
+    const fail = (diagnosticOutcome: 'timeout' | 'output-limit') => {
       child.kill();
       child.stdout.destroy();
-      finish(new SharedCodexError('Штатный daemon Codex не подтвердил готовность. Rele повторит подключение без повторной отправки задач.', 'shared-daemon-unavailable'));
+      finish(new SharedCodexError('Штатный daemon Codex не подтвердил готовность. Rele повторит подключение без повторной отправки задач.', 'shared-daemon-unavailable', diagnosticOutcome));
     };
-    const timer = setTimeout(fail, timeoutMs);
+    const timer = setTimeout(() => fail('timeout'), timeoutMs);
     timer.unref();
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > 128 * 1024) fail();
+      if (stdout.length > 128 * 1024) fail('output-limit');
     });
-    child.once('error', () => finish(new SharedCodexError('Не удалось запустить выбранный Codex CLI.', 'shared-cli-unavailable')));
+    child.once('error', () => finish(new SharedCodexError('Не удалось запустить выбранный Codex CLI.', 'shared-cli-unavailable', 'spawn-error')));
     child.once('close', code => finish(undefined, code));
   });
 }
@@ -289,7 +303,7 @@ export async function prepareDesktopCodexPackage(executable: string, options: Sh
     const entry = sources.find(item => item.destination === 'bin/codex.exe')!;
     const cli = await (options.run ?? runSharedCommand)(entry.source, ['--version'], Math.min(options.timeoutMs ?? 15_000, 4_000), env);
     const version = cli.stdout.trim().match(/^codex(?:-cli)?\s+(\S+)(?:\s|$)/iu)?.[1];
-    if (cli.code !== 0 || !version || !SUPPORTED_CODEX_VERSIONS.includes(version)) throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified');
+    if (cli.code !== 0 || !version || !SUPPORTED_CODEX_VERSIONS.includes(version)) throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', versionCheckOutcome(cli.code, version));
     if (canonical && metadata.version !== version) throw invalid();
     const sourceStat = await stat(entry.source);
     const manifest = JSON.stringify({ ...metadata, version, sourceExecutable: entry.source, sourceSelection, sourceIdentity: sourceIdentity(sourceStat), files: sources.map(({ destination, digest }) => ({ path: destination, sha256: digest })) });
@@ -366,7 +380,7 @@ export async function resolveSharedCodexExecutable(target: CodexConnectionTarget
         catch (error) { if (!(error instanceof SharedCodexError)) throw error; }
       }
     }
-    throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified');
+    throw new SharedCodexError(`Для общего daemon нужен проверенный Codex ${SUPPORTED_CODEX_VERSIONS.join(' или ')}.`, 'shared-cli-unverified', versionCheckOutcome(cli.code, version));
   }
   return launch.executable;
 }
@@ -435,6 +449,7 @@ async function verifyWindowsCodexSocket(receipt: WindowsCodexReceipt, timeoutMs:
 
 /** The installed owner task survives gateway restarts; Desktop connects directly to native Codex. */
 export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, options: SharedCodexOptions = {}, installationDirectory = fileURLToPath(new URL('../../', import.meta.url))): Promise<CodexConnectionTarget> {
+  reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution');
   if (target.transport !== 'shared' || target.endpoint) throw new SharedCodexError('Выберите общий Codex без ручного endpoint.', 'invalid-shared-target');
   const env = codexEnvironment(target.codexHome, options.env ?? process.env);
   const home = effectiveSharedCodexHome(env);
@@ -559,15 +574,51 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       }
     }
     if (path.basename(executable).toLowerCase() !== 'codex.exe') throw new SharedCodexError('Общему Windows Codex нужен штатный codex.exe из установленного Desktop.', 'shared-cli-unverified');
-    const deadline = Date.now() + timeoutMs;
+    // The start command can wait for the lock and two sequential 15s owner transitions.
+    const ownerStartTimeoutMs = 50_000;
     reportWindowsSharedProbeStage(env, 'windows-owner-start');
     const result = await run(path.join(installationDirectory, 'Rele.exe'), ['codex-start', '--quiet', '--codex-executable', executable, '--codex-home', home,
-      '--preserve-active'], timeoutMs, env);
+      '--preserve-active'], ownerStartTimeoutMs, env).catch(error => {
+      const outcome = error instanceof SharedCodexError && ['timeout', 'output-limit', 'spawn-error'].includes(error.diagnosticOutcome ?? '')
+        ? error.diagnosticOutcome as 'timeout' | 'output-limit' | 'spawn-error' : 'other';
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-receipt');
-    const receipt = await validateReceipt(result, executable);
+    if (result.code !== 0) {
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: result.code === null ? 'exit-unconfirmed' : 'nonzero-exit' });
+      if (result.code === 1 && result.stdout.length <= 1024) {
+        try {
+          const failure = JSON.parse(result.stdout);
+          const phase = windowsNativeStartPhases.find(value => value === failure?.startPhase);
+          const reason = windowsNativeStartReasons.find(value => value === failure?.reasonCode);
+          if (phase && reason && failure.status === (reason === 'uncertain' ? 'uncertain' : 'refused'))
+            reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-native-start', phase, reason });
+        } catch { /* Unrecognized output is not diagnostic evidence. */ }
+      }
+    }
+    const receipt = await validateReceipt(result, executable).catch(error => {
+      if (result.code === 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: 'invalid-receipt' });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-executable');
-    const actual = await resolveSharedCodexExecutable({ ...target, executable: receipt.executable }, { ...options, env });
-    if (!samePath(await realpath(actual), await realpath(receipt.executable))) throw invalid();
+    let ownerExecutableOutcome: WindowsOwnerExecutableOutcome = 'other';
+    try {
+      const actual = await resolveSharedCodexExecutable({ ...target, executable: receipt.executable }, { ...options, env });
+      ownerExecutableOutcome = 'path-resolution-error';
+      const actualPath = await realpath(actual), receiptPath = await realpath(receipt.executable);
+      if (!samePath(actualPath, receiptPath)) {
+        ownerExecutableOutcome = 'path-mismatch';
+        throw invalid();
+      }
+    } catch (error) {
+      const reportedOutcome = error instanceof SharedCodexError
+        && windowsOwnerExecutableOutcomes.includes(error.diagnosticOutcome as WindowsOwnerExecutableOutcome)
+        ? error.diagnosticOutcome! : ownerExecutableOutcome;
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-executable', outcome: reportedOutcome });
+      throw error;
+    }
+    const deadline = Date.now() + timeoutMs;
     reportWindowsSharedProbeStage(env, 'windows-socket-verification');
     for (;;) {
       try {
