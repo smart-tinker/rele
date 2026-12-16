@@ -990,7 +990,7 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
    {wait:'deadline-expired',receipt:'not-checked',postflight:'not-reached',available:false,retained:true},
    {wait:'process-exited',receipt:'missing',postflight:'not-reached',available:false,retained:false},
    {wait:'process-exited',receipt:'invalid',postflight:'not-reached',available:false,retained:false},
-   {wait:'process-exited',receipt:'verified',postflight:'passed',available:true,retained:false,hasPhase:false},
+   {wait:'process-exited',receipt:'invalid',postflight:'not-reached',available:false,retained:false,hasPhase:false},
    {wait:'process-exited',receipt:'verified',postflight:'passed',available:true,retained:false},
    {wait:'process-exited',receipt:'verified',postflight:'unconfirmed',available:true,retained:true},
    {wait:'process-exited',receipt:'verified',postflight:'failed',available:true,retained:false,cleanupFailure:true},
@@ -1033,7 +1033,7 @@ test('Windows installer parent summary separates wait, receipt, postflight, and 
     receiptAvailable:summary.childReceiptAvailable,postflight:summary.installerParentPostflightOutcome,
     smoke:summary.installerSmoke,
    },{
-    sharedResult:'passed',canaryOutcome:'failed',wait:scenario.wait,
+    sharedResult:scenario.hasPhase === false ? undefined : 'passed',canaryOutcome:'failed',wait:scenario.wait,
     receipt:scenario.receipt === 'unexpected-private-value' ? 'unknown' : scenario.receipt,
     receiptAvailable:scenario.available,postflight:scenario.postflight,
     smoke:{reportAvailable:true,outcome:'failed',failureType:'timeout'},
