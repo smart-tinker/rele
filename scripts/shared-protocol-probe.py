@@ -214,6 +214,107 @@ def cleanup_failure_message(primary_error, cleanup_errors):
     return f'Isolated fixture cleanup failed: {operations}'
 
 
+def safe_shell_start_evidence(value):
+    if not isinstance(value, dict):
+        return None
+    request_statuses = ('queued', 'transcribing', 'starting', 'running', 'waiting_approval',
+                        'completed', 'failed', 'interrupted', 'cancelled', 'uncertain')
+    correlations = ('matched', 'missing', 'ambiguous', 'unknown')
+    actions = ('initial', 'final', 'hold', 'shell', 'approval', 'question', 'other')
+    results = ('pending', 'sent', 'disconnected', 'other')
+    request_correlation = value.get('requestCorrelation')
+    request_status = value.get('requestStatus')
+    approval_correlation = value.get('approvalCorrelation')
+    approval_status = value.get('approvalStatus')
+    approval_method = value.get('approvalMethod')
+    provider_correlation = value.get('providerCorrelation')
+    request_matched = type(request_correlation) is str and request_correlation == 'matched'
+    approval_matched = request_matched and type(approval_correlation) is str and approval_correlation == 'matched'
+    provider_matched = request_matched and type(provider_correlation) is str and provider_correlation == 'matched'
+    provider_actions = []
+    raw_actions = value.get('providerActions')
+    if isinstance(raw_actions, list):
+        for item in raw_actions[-8:]:
+            if not isinstance(item, dict):
+                continue
+            action = item.get('action')
+            result = item.get('result')
+            if type(action) is str and action in actions and type(result) is str and result in results:
+                provider_actions.append({'action': action, 'result': result})
+    shell_action_sent = (request_matched and provider_matched and value.get('shellActionSent') is True
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
+    approval_accepted = (value.get('approvalAccepted') is True and approval_matched
+                         and type(approval_method) is str and approval_method == 'commandExecution')
+    return {
+        'requestCorrelation': request_correlation if type(request_correlation) is str and request_correlation in correlations else 'unknown',
+        'requestStatus': request_status if type(request_status) is str and request_status in request_statuses else 'unknown',
+        'approvalCorrelation': approval_correlation if type(approval_correlation) is str and approval_correlation in correlations else 'unknown',
+        'approvalStatus': approval_status if type(approval_status) is str and approval_status in ('pending', 'answered', 'expired') else 'unknown',
+        'approvalMethod': approval_method if type(approval_method) is str and approval_method in ('commandExecution', 'other') else 'unknown',
+        'approvalAccepted': approval_accepted,
+        'providerCorrelation': provider_correlation if type(provider_correlation) is str and provider_correlation in ('matched', 'missing', 'unknown') else 'unknown',
+        'providerActions': provider_actions,
+        'providerActionsTruncated': value.get('providerActionsTruncated') is True
+            or isinstance(raw_actions, list) and len(raw_actions) > 8,
+        'shellActionSent': shell_action_sent,
+        'shellChildReady': shell_action_sent and value.get('shellChildReady') is True,
+    }
+
+
+def shell_start_evidence(snapshot, provider_records, provider_trace, approval_accepted=False, ready_file_exists=False):
+    requests = snapshot.get('requests') if isinstance(snapshot, dict) and isinstance(snapshot.get('requests'), list) else []
+    cancel_requests = [row for row in requests if isinstance(row, dict) and row.get('eventId') == 'cancel']
+    request = cancel_requests[0] if len(cancel_requests) == 1 and isinstance(cancel_requests[0].get('id'), str) and cancel_requests[0]['id'] else None
+    request_correlation = 'ambiguous' if len(cancel_requests) > 1 else 'matched' if request else 'missing' if not cancel_requests else 'unknown'
+    request_status = request.get('status') if request and request.get('status') in (
+        'queued', 'transcribing', 'starting', 'running', 'waiting_approval', 'completed',
+        'failed', 'interrupted', 'cancelled', 'uncertain') else 'unknown'
+    snapshot_approvals = snapshot.get('approvals') if isinstance(snapshot, dict) and isinstance(snapshot.get('approvals'), list) else []
+    approvals = [row for row in snapshot_approvals if request and isinstance(row, dict) and row.get('requestId') == request['id']]
+    approval_correlation = (
+        'ambiguous' if request_correlation == 'ambiguous' else
+        'unknown' if request_correlation == 'unknown' else
+        'missing' if not approvals else
+        'matched' if len(approvals) == 1 else 'ambiguous')
+    approval = approvals[0] if len(approvals) == 1 else None
+    approval_status = approval.get('status') if approval and approval.get('status') in ('pending', 'answered', 'expired') else 'unknown'
+    approval_method = 'commandExecution' if approval and approval.get('method') == 'item/commandExecution/requestApproval' else 'other' if approval else 'unknown'
+    provider_actions = []
+    provider_correlation = 'unknown'
+    if isinstance(provider_records, list) and isinstance(provider_trace, list) and len(provider_records) == len(provider_trace):
+        for body, trace in zip(provider_records, provider_trace):
+            inputs = body.get('input') if isinstance(body, dict) and isinstance(body.get('input'), list) else []
+            latest_user = next((item for item in reversed(inputs) if isinstance(item, dict) and item.get('role') == 'user'), {})
+            content = latest_user.get('content') if isinstance(latest_user, dict) and isinstance(latest_user.get('content'), list) else []
+            is_cancel = any(isinstance(part, dict) and isinstance(part.get('text'), str)
+                            and 'shared-cancel-request' in part['text'] for part in content)
+            if not is_cancel:
+                continue
+            action = trace.get('action') if isinstance(trace, dict) else None
+            result = trace.get('result') if isinstance(trace, dict) else None
+            provider_actions.append({
+                'action': action if type(action) is str and action in ('initial', 'final', 'hold', 'shell', 'approval', 'question') else 'other',
+                'result': result if type(result) is str and result in ('pending', 'sent', 'disconnected') else 'other',
+            })
+        provider_correlation = 'matched' if provider_actions else 'missing'
+    shell_action_sent = (request_correlation == 'matched' and provider_correlation == 'matched'
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
+    evidence = safe_shell_start_evidence({
+        'requestCorrelation': request_correlation,
+        'requestStatus': request_status,
+        'approvalCorrelation': approval_correlation,
+        'approvalStatus': approval_status,
+        'approvalMethod': approval_method,
+        'approvalAccepted': approval_accepted is True and request_correlation == 'matched'
+            and approval_correlation == 'matched' and approval_method == 'commandExecution',
+        'providerCorrelation': provider_correlation,
+        'providerActions': provider_actions,
+        'providerActionsTruncated': len(provider_actions) > 8,
+        'shellActionSent': shell_action_sent,
+        'shellChildReady': ready_file_exists is True and shell_action_sent,
+    })
+    return request, approvals, evidence
+
 def public_console_report(report):
     checks = report.get('checks') if isinstance(report.get('checks'), dict) else {}
     output = {
@@ -223,6 +324,9 @@ def public_console_report(report):
         'cleanupErrors': [],
         'retainedFixture': bool(report.get('retainedFixture')),
     }
+    shell_start = safe_shell_start_evidence(report.get('shellStartEvidence'))
+    if shell_start:
+        output['shellStartEvidence'] = shell_start
     failure_type = report.get('failureType')
     if isinstance(failure_type, str) and re.fullmatch(r'[A-Za-z]{1,48}', failure_type):
         output['failureType'] = failure_type
@@ -1293,10 +1397,14 @@ enabled=false
                 'sandbox_permissions': 'require_escalated', 'justification': 'Run only the bounded disposable shell cancellation fixture.'}),
                 ('hold', hold_cancel)])
             before = len(records)
+            approval_accepted = False
             await engine.command('ingest', platform='telegram', eventId='cancel', text='shared-cancel-request')
             deadline = asyncio.get_running_loop().time() + ENGINE_SHARED_SHELL_START_TIMEOUT_SECONDS
             while True:
                 pending = await engine.command('snapshot')
+                _, _, evidence = shell_start_evidence(
+                    pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
+                report['shellStartEvidence'] = evidence
                 shell_approvals = [item for item in pending['approvals'] if item['status'] == 'pending']
                 if shell_approvals or ready_file.is_file():
                     break
@@ -1308,7 +1416,12 @@ enabled=false
             assert len(shell_approvals) <= 1 and all(item['method'] == 'item/commandExecution/requestApproval' and item['requestId'] == next(row['id'] for row in pending['requests'] if row['eventId'] == 'cancel') for item in shell_approvals), 'Unexpected shell approval'
             if shell_approvals:
                 await engine.command('answer', approvalId=shell_approvals[0]['id'], decision='accept')
+                approval_accepted = True
+                _, _, report['shellStartEvidence'] = shell_start_evidence(
+                    pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
             await asyncio.wait_for(wait_records(before + 2), 25)
+            _, _, report['shellStartEvidence'] = shell_start_evidence(
+                pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
             assert ready_file.is_file(), 'Bounded shell child did not start'
             shell_deadline = asyncio.get_running_loop().time() + shell_delay + 1
             if args.expected_version == '0.166.0-alpha.6':

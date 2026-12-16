@@ -751,6 +751,38 @@ try {
                             failureLocation = if ($_.failureLocation -and [string]$_.failureLocation.function -match '^[A-Za-z_][A-Za-z0-9_]{0,63}$' -and ($_.failureLocation.line -is [int] -or $_.failureLocation.line -is [long]) -and [long]$_.failureLocation.line -ge 1 -and [long]$_.failureLocation.line -le 100000) { [ordered]@{ function = [string]$_.failureLocation.function; line = [int]$_.failureLocation.line } } else { $null }
                         } })
                     }
+                    $shellEvidence = $sharedDiagnostic.shellStartEvidence
+                    if ($shellEvidence) {
+                        $shellProviderActions = @()
+                        if ($shellEvidence.providerActions -is [array]) {
+                            $shellProviderActions = @($shellEvidence.providerActions | Select-Object -Last 8 | ForEach-Object {
+                                $action = if ($_.action -is [string] -and $_.action -cin @('initial', 'final', 'hold', 'shell', 'approval', 'question', 'other')) { [string]$_.action } else { 'other' }
+                                $providerResult = if ($_.result -is [string] -and $_.result -cin @('pending', 'sent', 'disconnected', 'other')) { [string]$_.result } else { 'other' }
+                                [ordered]@{ action = $action; result = $providerResult }
+                            })
+                        }
+                        $shellRequestMatched = ($shellEvidence.requestCorrelation -is [string]) -and ($shellEvidence.requestCorrelation -ceq 'matched')
+                        $shellProviderMatched = ($shellEvidence.providerCorrelation -is [string]) -and ($shellEvidence.providerCorrelation -ceq 'matched')
+                        $shellActionSent = $shellRequestMatched -and $shellProviderMatched -and
+                            ($shellEvidence.shellActionSent -is [bool]) -and ($shellEvidence.shellActionSent -eq $true) -and
+                            (@($shellProviderActions | Where-Object { $_.action -ceq 'shell' -and $_.result -ceq 'sent' }).Count -gt 0)
+                        $shellApprovalAccepted = ($shellEvidence.approvalAccepted -is [bool]) -and ($shellEvidence.approvalAccepted -eq $true) -and
+                            $shellRequestMatched -and ($shellEvidence.approvalCorrelation -is [string]) -and ($shellEvidence.approvalCorrelation -ceq 'matched') -and
+                            ($shellEvidence.approvalMethod -is [string]) -and ($shellEvidence.approvalMethod -ceq 'commandExecution')
+                        $summary.shellStartEvidence = [ordered]@{
+                            requestCorrelation = if ($shellEvidence.requestCorrelation -is [string] -and $shellEvidence.requestCorrelation -cin @('matched', 'missing', 'ambiguous', 'unknown')) { [string]$shellEvidence.requestCorrelation } else { 'unknown' }
+                            requestStatus = if ($shellEvidence.requestStatus -is [string] -and $shellEvidence.requestStatus -cin @('queued', 'transcribing', 'starting', 'running', 'waiting_approval', 'completed', 'failed', 'interrupted', 'cancelled', 'uncertain', 'unknown')) { [string]$shellEvidence.requestStatus } else { 'unknown' }
+                            approvalCorrelation = if ($shellEvidence.approvalCorrelation -is [string] -and $shellEvidence.approvalCorrelation -cin @('matched', 'missing', 'ambiguous', 'unknown')) { [string]$shellEvidence.approvalCorrelation } else { 'unknown' }
+                            approvalStatus = if ($shellEvidence.approvalStatus -is [string] -and $shellEvidence.approvalStatus -cin @('pending', 'answered', 'expired', 'unknown')) { [string]$shellEvidence.approvalStatus } else { 'unknown' }
+                            approvalMethod = if ($shellEvidence.approvalMethod -is [string] -and $shellEvidence.approvalMethod -cin @('commandExecution', 'other', 'unknown')) { [string]$shellEvidence.approvalMethod } else { 'unknown' }
+                            approvalAccepted = $shellApprovalAccepted
+                            providerCorrelation = if ($shellEvidence.providerCorrelation -is [string] -and $shellEvidence.providerCorrelation -cin @('matched', 'missing', 'unknown')) { [string]$shellEvidence.providerCorrelation } else { 'unknown' }
+                            providerActions = $shellProviderActions
+                            providerActionsTruncated = ($shellEvidence.providerActionsTruncated -is [bool]) -and ($shellEvidence.providerActionsTruncated -eq $true)
+                            shellActionSent = $shellActionSent
+                            shellChildReady = $shellActionSent -and ($shellEvidence.shellChildReady -is [bool]) -and ($shellEvidence.shellChildReady -eq $true)
+                        }
+                    }
                     $evidence = $sharedDiagnostic.heldRequestTimeout
                     if (-not $evidence) { $evidence = $sharedDiagnostic.afterShellCancelWaitFailure }
                     if (-not $evidence) { $evidence = $sharedDiagnostic.cancellationRequestTimeout }
