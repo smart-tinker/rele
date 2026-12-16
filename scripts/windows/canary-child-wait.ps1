@@ -1,3 +1,32 @@
+function Get-CanarySharedReceiptEvidence {
+    param([string]$Path, [string]$Nonce, [string]$Sid, [bool]$Completed, [ref]$Receipt, [string[]]$AllowedVersions = @())
+    $safe = [ordered]@{ outcome = 'unconfirmed'; result = 'unknown'; stage = 'unknown'; probeExit = 'unconfirmed'; reportPresent = $null; reportVersion = $null }
+    if (-not $Completed) { return [pscustomobject]$safe }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $safe.outcome = 'missing'; return [pscustomobject]$safe }
+    $safe.outcome = 'invalid'
+    try {
+        $row = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        if ($row.nonce -isnot [string] -or $row.nonce -cne $Nonce -or $row.sid -isnot [string] -or $row.sid -cne $Sid -or
+            $row.phase -isnot [string] -or $row.phase -cne 'Shared' -or $row.result -isnot [string] -or $row.result -cnotin @('passed', 'failed') -or
+            $row.selfElevated -isnot [bool] -or $row.selfElevated) { return [pscustomobject]$safe }
+        if ($row.stage -isnot [string]) { return [pscustomobject]$safe }
+        $versionMatch = $null
+        foreach ($version in $AllowedVersions) {
+            if ($row.stage -ceq ('shared-' + $version)) { $versionMatch = $version; break }
+        }
+        $earlyStages = @('token', 'desktop-appx-registration', 'shared-actual-desktop', 'owner-primitive', 'native-cleanup', 'complete')
+        if (($row.result -ceq 'passed' -and $row.stage -cne 'complete') -or
+            ($row.stage -cnotin $earlyStages -and -not $versionMatch)) { return [pscustomobject]$safe }
+        $safe.outcome = 'valid'; $safe.result = $row.result; $safe.stage = $row.stage; $safe.reportVersion = $versionMatch
+        if ($row.sharedProbeExitCode -is [int] -or $row.sharedProbeExitCode -is [long]) {
+            $safe.probeExit = if ($row.sharedProbeExitCode -eq 0) { 'zero' } else { 'nonzero' }
+        }
+        if ($row.sharedProbeReportPresent -is [bool]) { $safe.reportPresent = $row.sharedProbeReportPresent }
+        if ($Receipt) { $Receipt.Value = $row }
+    } catch { }
+    return [pscustomobject]$safe
+}
+
 function Wait-CanaryChild {
     param(
         [object]$Process,
@@ -48,11 +77,12 @@ function Wait-CanaryChild {
         }
         $remaining = [Math]::Max(0, [int](($effectiveDeadline - $now).TotalMilliseconds))
         if ($remaining -le 0) {
-            return [pscustomobject]@{ completed = $false; outcome = 'deadline-expired'; installerReserveApplied = [bool]$reserveApplied; remainingMs = 0 }
+            return [pscustomobject]@{ completed = $false; outcome = 'deadline-expired'; exitOutcome = 'unconfirmed'; installerReserveApplied = [bool]$reserveApplied; remainingMs = 0 }
         }
         $waitMilliseconds = [Math]::Min($remaining, 30000)
         if (& $WaitForExit $Process $waitMilliseconds) { break }
     }
     $remaining = [Math]::Max(0, [int](($effectiveDeadline - (& $UtcNow)).TotalMilliseconds))
-    return [pscustomobject]@{ completed = $true; outcome = 'process-exited'; installerReserveApplied = [bool]$reserveApplied; remainingMs = $remaining }
+    $exitOutcome = try { if ($null -eq $Process.ExitCode) { 'unconfirmed' } elseif ($Process.ExitCode -eq 0) { 'zero' } else { 'nonzero' } } catch { 'unconfirmed' }
+    return [pscustomobject]@{ completed = $true; outcome = 'process-exited'; exitOutcome = $exitOutcome; installerReserveApplied = [bool]$reserveApplied; remainingMs = $remaining }
 }

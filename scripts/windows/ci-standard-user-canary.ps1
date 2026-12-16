@@ -1,7 +1,10 @@
-param([ValidateSet('Parent', 'Child')][string]$Mode = 'Parent', [string]$FixtureRoot, [string]$Nonce, [switch]$RunGates, [ValidateSet('Shared', 'Installer')][string]$Phase = 'Installer', [string]$DesktopBundle, [string]$DesktopInventory, [string]$DesktopPackage, [Alias('Standalone')][switch]$StandaloneShared, [string]$PowerShell7Path, [string]$AcceptanceComputerName)
-$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3')
+param([ValidateSet('Parent', 'Child')][string]$Mode = 'Parent', [string]$FixtureRoot, [string]$Nonce, [switch]$RunGates, [switch]$InstallerWithoutSweep, [ValidateRange(-1, 3)][int]$SharedShard = -1, [ValidateSet('Shared', 'Installer')][string]$Phase = 'Installer', [string]$DesktopBundle, [string]$DesktopInventory, [string]$DesktopPackage, [Alias('Standalone')][switch]$StandaloneShared, [string]$PowerShell7Path, [string]$AcceptanceComputerName)
+$script:CodexVersions = @('0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5')
 $script:SharedReportNames = @($script:CodexVersions | ForEach-Object { 'shared-results-' + $_ + '.json' }) + @('shared-results-actual-desktop.json')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'canary-shared-shards.ps1')
+if ($SharedShard -ne -1 -and ($Mode -ne 'Parent' -or $Phase -ne 'Shared' -or -not $RunGates -or $StandaloneShared)) { throw 'Shared shards require a CI parent Shared fixture.' }
+if ($InstallerWithoutSweep -and ($Mode -ne 'Parent' -or $Phase -ne 'Installer' -or -not $RunGates -or -not $DesktopBundle -or $StandaloneShared)) { throw 'Only the CI Desktop installer fixture may omit the separately gated sweep.' }
 if ($StandaloneShared -and ($Mode -ne 'Parent' -or -not $RunGates)) { throw 'Standalone mode requires Parent -RunGates.' }
 if ($StandaloneShared -and $Phase -eq 'Installer' -and ([string]::IsNullOrWhiteSpace($AcceptanceComputerName) -or [Environment]::MachineName -ine $AcceptanceComputerName)) { throw 'Standalone installer acceptance requires an explicit matching -AcceptanceComputerName.' }
 if ($Phase -eq 'Shared' -and -not $RunGates) { throw 'Shared-only mode requires -RunGates.' }
@@ -147,37 +150,26 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
                 $evidence.stage = 'shared-actual-desktop'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
                 & $marker.python (Join-Path $sourceRoot 'scripts\shared-protocol-probe.py') --desktop-bundle $marker.desktopBundle --desktop-inventory $marker.desktopInventory --expected-version $marker.desktopVersion --windows-app-template $applicationTemplate --windows-runtime packaged --report (Join-Path $env:RELE_TEST_REPORT_DIR 'shared-results-actual-desktop.json')
-                if ($LASTEXITCODE -ne 0) { throw 'The standard-user actual Desktop bootstrap gate failed.' }
+                $evidence.sharedProbeExitCode = $LASTEXITCODE
+                $evidence.sharedProbeReportPresent = [bool](Test-Path -LiteralPath (Join-Path $env:RELE_TEST_REPORT_DIR 'shared-results-actual-desktop.json') -PathType Leaf)
+                if ($evidence.sharedProbeExitCode -ne 0) { throw 'The standard-user actual Desktop bootstrap gate failed.' }
                 $evidence.gates += 'shared-actual-desktop'
                 $evidence.actualDesktopGui = $false
             }
             $versions = $script:CodexVersions
-            for ($index = 0; $index -lt $versions.Count; $index++) {
+            if ($marker.installerWithoutSweep) { return }
+            $indices = if ($marker.sharedShard -ge 0) { @(Get-CanarySharedIndices $versions.Count $marker.sharedShard) } else { @(0..($versions.Count - 1)) }
+            foreach ($index in $indices) {
                 $version = $versions[$index]; $evidence.stage = 'shared-' + $version
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
                 & $marker.python (Join-Path $sourceRoot 'scripts\shared-protocol-probe.py') --codex-prefix $marker.prefixes[$index] --expected-version $version --windows-app-template $applicationTemplate --windows-runtime packaged --report (Join-Path $env:RELE_TEST_REPORT_DIR ('shared-results-' + $version + '.json'))
-                if ($LASTEXITCODE -ne 0) { throw ('The standard-user native shared gate failed for ' + $version + '.') }
+                $evidence.sharedProbeExitCode = $LASTEXITCODE
+                $evidence.sharedProbeReportPresent = [bool](Test-Path -LiteralPath (Join-Path $env:RELE_TEST_REPORT_DIR ('shared-results-' + $version + '.json')) -PathType Leaf)
+                if ($evidence.sharedProbeExitCode -ne 0) { throw ('The standard-user native shared gate failed for ' + $version + '.') }
                 $evidence.gates += 'shared-' + $version
             }
         }
-        if ($Phase -eq 'Shared') {
-            # Independent native primitives must finish before an interactive logon.
-            $evidence.stage = 'owner-primitive'
-            Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
-            if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath (Join-Path $applicationTemplate 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash) { throw 'Source and packaged ProcessHost bytes differ.' }
-            & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-codex-owner.mjs')
-            if ($LASTEXITCODE -ne 0) { throw 'The standard-user ProcessHost primitive gate failed.' }
-            $evidence.gates += 'owner-primitive'
-            $evidence.actualDesktopGui = $false
-            if (-not $marker.desktopBundle) {
-                $evidence.stage = 'native-cleanup'
-                Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
-                & $marker.node (Join-Path $sourceRoot 'scripts\probe-installer-cleanup.mjs') --native
-                if ($LASTEXITCODE -ne 0) { throw 'The standard-user native stop/workdir cleanup gate failed.' }
-                $evidence.gates += 'native-cleanup'
-            }
-        } else {
+        if ($Phase -ne 'Shared' -or $marker.sharedShard -ge 0) {
             $evidence.stage = 'interactive-token'
             Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
             $scheduler = New-Object -ComObject 'Schedule.Service'; $scheduler.Connect(); $folder = $scheduler.GetFolder('\')
@@ -195,8 +187,31 @@ if ($packages.Count -ne 1 -or $packages[0].Version.ToString() -ne $env:RELE_CI_D
             $evidence.lastTaskResult = ('0x{0:X8}' -f $task.LastTaskResult)
             if (-not (Test-Path -LiteralPath $receiptPath) -or $task.LastTaskResult -ne 0) { throw ('InteractiveToken canary did not complete; LastTaskResult=' + $evidence.lastTaskResult) }
             $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-            if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.elevated -ne $false -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
+            if ($receipt.nonce -isnot [string] -or $receipt.nonce -cne $Nonce -or $receipt.sid -isnot [string] -or $receipt.sid -cne $sid -or
+                $receipt.elevated -isnot [bool] -or $receipt.elevated -or
+                ($marker.rdpSessionId -isnot [int] -and $marker.rdpSessionId -isnot [long]) -or $marker.rdpSessionId -le 0 -or
+                ($receipt.sessionId -isnot [int] -and $receipt.sessionId -isnot [long]) -or $receipt.sessionId -ne $marker.rdpSessionId) { throw 'Invalid InteractiveToken canary receipt.' }
             $evidence.taskElevated = $receipt.elevated; $evidence.taskSessionId = $receipt.sessionId; $evidence.canary = 'passed'
+            $evidence.rdpUsed = $true
+        }
+        if ($Phase -eq 'Shared') {
+            if ($marker.sharedShard -ge 0) { Invoke-SharedGates }
+            $evidence.stage = 'owner-primitive'
+            Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+            if ((Get-FileHash -LiteralPath (Join-Path $sourceRoot 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath (Join-Path $applicationTemplate 'dist\native\Rele.Process.exe') -Algorithm SHA256).Hash) { throw 'Source and packaged ProcessHost bytes differ.' }
+            & $marker.node (Join-Path $sourceRoot 'scripts\smoke-windows-codex-owner.mjs')
+            if ($LASTEXITCODE -ne 0) { throw 'The standard-user ProcessHost primitive gate failed.' }
+            $evidence.gates += 'owner-primitive'
+            $evidence.actualDesktopGui = $false
+            if (-not $marker.desktopBundle) {
+                $evidence.stage = 'native-cleanup'
+                Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
+                & $marker.node (Join-Path $sourceRoot 'scripts\probe-installer-cleanup.mjs') --native
+                if ($LASTEXITCODE -ne 0) { throw 'The standard-user native stop/workdir cleanup gate failed.' }
+                $evidence.gates += 'native-cleanup'
+            }
+        } else {
             if ($RunGates) {
                 $evidence.stage = 'owner-control'
                 Write-Output ('RELE_CI_STAGE=' + $evidence.stage)
@@ -267,6 +282,7 @@ if (Test-Path -LiteralPath $FixtureRoot) { throw 'Fixture directory already exis
 New-Item -ItemType Directory -Path $FixtureRoot | Out-Null
 $user = $null; $child = $null; $credential = $null; $password = $null; $rdp = $null; $sharedOutcome = $null; $gatesStartedAt = $null; $gatesDeadline = $null; $parentStage = 'setup'; $ownerControlFailure = @{ available = $false; value = $null }
 $installerChildStarted = $false; $installerCleanupConfirmed = $false; $installerWaitEvidence = $null
+$sharedWait = $null; $sharedReceiptEvidence = $null
 $rdpSettingsChanged = $false; $serviceStartupChanged = $false; $serviceStarted = $false
 $operationalLogWasEnabled = $null; $operationalLogChanged = $false; $rdpClientLogWasEnabled = $null; $rdpClientLogChanged = $false
 $redirectorStartupChanged = $false; $redirectorStarted = $false
@@ -274,7 +290,7 @@ $rdpStartedAt = $null; $rdpModeBefore = $null; $rdpModeAfter = $null; $rdpTransp
 $rdpClientLog = 'Microsoft-Windows-TerminalServices-RDPClient/Operational'
 $terminalPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 try {
-    if ($Phase -eq 'Installer') {
+    if ($Phase -eq 'Installer' -or $SharedShard -ge 0) {
         $operationalLogWasEnabled = [bool](Get-WinEvent -ListLog $operationalLog -ErrorAction Stop).IsEnabled
         if (-not $operationalLogWasEnabled) {
             $operationalLogChanged = $true
@@ -288,12 +304,12 @@ try {
     $sid = $user.SID.Value
     if (@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $sid }).Count -eq 0) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account }
     if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }).Count -ne 0) { throw 'Fixture user must not be an administrator.' }
-    if ($Phase -eq 'Installer') { Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $account }
+    if ($Phase -eq 'Installer' -or $SharedShard -ge 0) { Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $account }
     & icacls.exe $sourceRoot /grant ('*' + $sid + ':(OI)(CI)(RX)') /T /C | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant fixture source read access.' }
     & icacls.exe $FixtureRoot /grant ('*' + $sid + ':(OI)(CI)(M)') /T /C | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Cannot grant fixture write access.' }
-    $marker = @{ nonce = $Nonce; sid = $sid; phase = 'Installer'; runGates = $RunGates.IsPresent; sharedDiagnostics = [bool]($RunGates.IsPresent -and $DesktopBundle -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'); desktopBundle = $null; desktopInventory = $null; desktopPackage = $null }
+    $marker = @{ nonce = $Nonce; sid = $sid; phase = 'Installer'; sharedShard = $SharedShard; installerWithoutSweep = $InstallerWithoutSweep.IsPresent; runGates = $RunGates.IsPresent; sharedDiagnostics = [bool]($RunGates.IsPresent -and ($DesktopBundle -or $SharedShard -ge 0) -and $env:RELE_CI_SHARED_DIAGNOSTICS -eq '1'); desktopBundle = $null; desktopInventory = $null; desktopPackage = $null }
     if ($RunGates) {
         $marker.node = (Get-Command node.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
         $marker.python = (Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
@@ -319,7 +335,8 @@ try {
             $desktopReadPaths = @($marker.desktopBundle, (Split-Path $marker.desktopInventory), (Split-Path $marker.desktopPackage))
         }
         $portableShellPaths = if ($StandaloneShared) { @((Split-Path $shell)) } else { @() }
-        foreach ($path in (@((Split-Path $marker.node), (Split-Path $marker.python)) + $marker.prefixes + $desktopReadPaths + $portableShellPaths)) {
+        $readPrefixes = if ($SharedShard -ge 0) { @(@(0) + @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard) | Select-Object -Unique | ForEach-Object { $marker.prefixes[$_] }) } else { $marker.prefixes }
+        foreach ($path in (@((Split-Path $marker.node), (Split-Path $marker.python)) + $readPrefixes + $desktopReadPaths + $portableShellPaths)) {
             if (-not (Test-Path -LiteralPath $path -PathType Container) -or -not [IO.Path]::IsPathRooted($path)) { throw 'An isolated gate runtime or native package is unavailable.' }
             if ($StandaloneShared) { Assert-StandaloneScratchTree $path }
             & icacls.exe $path /grant ('*' + $sid + ':(OI)(CI)(RX)') /T /C | Out-Null
@@ -328,21 +345,20 @@ try {
     }
     $credential = New-Object System.Management.Automation.PSCredential ($env:COMPUTERNAME + '\' + $account), $password
     $resultPath = Join-Path $FixtureRoot 'windows-standard-user-results.json'
-    # Keep shared probes and the post-RDP installer smoke within the original 170-minute gate.
-    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 170 })) }
-    if ($RunGates) {
+    # Full gates get 195 minutes; only the post-RDP installer wait keeps its existing one-shot 25-minute reserve.
+    if ($RunGates) { $gatesStartedAt = [DateTime]::UtcNow; $gatesDeadline = $gatesStartedAt.AddMinutes($(if ($Phase -eq 'Shared') { 60 } else { 195 })) }
+    if ($RunGates -and $SharedShard -lt 0) {
         $parentStage = 'shared'
         $marker.phase = 'Shared'; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
         $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce + ' -RunGates -Phase Shared'
         if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
         $child = Start-Process -FilePath $shell -ArgumentList $arguments -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $FixtureRoot -RedirectStandardOutput (Join-Path $FixtureRoot 'stdout.log') -RedirectStandardError (Join-Path $FixtureRoot 'stderr.log') -PassThru
         $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        $receipt = $null
+        $sharedVersions = if ($Phase -eq 'Shared' -and $SharedShard -ge 0) { @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard | ForEach-Object { $script:CodexVersions[$_] }) } else { @() }
+        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $sharedWait.completed -Receipt ([ref]$receipt) -AllowedVersions $sharedVersions
         if (-not $sharedWait.completed) { throw 'The standard-user shared phase timed out.' }
-        if (-not (Test-Path -LiteralPath $resultPath)) {
-            throw ('The standard-user shared phase did not produce a receipt; ExitCode=' + $child.ExitCode + '.')
-        }
-        $receipt = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-        if ($receipt.nonce -ne $Nonce -or $receipt.sid -ne $sid -or $receipt.phase -ne 'Shared') { throw 'Invalid standard-user shared phase receipt.' }
+        if ($sharedReceiptEvidence.outcome -ne 'valid') { throw 'The standard-user shared phase did not produce a valid receipt.' }
         $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
         if ($child.ExitCode -ne 0 -or $receipt.result -ne 'passed' -or $receipt.selfElevated -ne $false) { throw 'The standard-user native shared phase failed; see the bounded fixture report.' }
         $child.Dispose(); $child = $null
@@ -355,6 +371,7 @@ try {
         $marker.phase = 'Installer'
     }
     $parentStage = 'rdp-session'
+    $marker.phase = $Phase
     $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $rdpAssembly = Join-Path $FixtureRoot 'FixtureRdpSession.dll'
@@ -399,14 +416,15 @@ try {
     if ($RunGates -and ($gatesDeadline - [DateTime]::UtcNow).TotalSeconds -lt 60) { throw 'The common native gate deadline has insufficient time for the unchanged RDP timeout.' }
     $rdpStartedAt = [DateTime]::UtcNow
     $rdp.Connect($FixtureRoot, $Nonce)
-    $parentStage = 'installer'
+    $parentStage = if ($Phase -eq 'Shared') { 'shared' } else { 'installer' }
     $marker.rdpSessionId = $rdp.SessionId; $marker | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Encoding UTF8
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + (Quote $PSCommandPath) + ' -Mode Child -FixtureRoot ' + (Quote $FixtureRoot) + ' -Nonce ' + $Nonce
     if ($RunGates) { $arguments += ' -RunGates' }
+    if ($Phase -eq 'Shared') { $arguments += ' -Phase Shared' }
     if ($PowerShell7Path) { $arguments += ' -PowerShell7Path ' + (Quote $shell) }
     # RDP already loaded this exact user's hive and stays alive until this child exits.
     $profileHive = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid)
-    try { if ($marker.phase -ne 'Installer' -or $null -eq $profileHive) { throw 'The isolated RDP installer profile is not loaded.' } }
+    try { if ($marker.phase -ne $Phase -or $null -eq $profileHive) { throw 'The isolated RDP fixture profile is not loaded.' } }
     finally { if ($profileHive) { $profileHive.Dispose() } }
     $childDeadline = if ($RunGates) { [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) } else { 60000 }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
@@ -415,10 +433,27 @@ try {
     $credential = $null; $password.Dispose(); $password = $null
     if ($RunGates) { $childDeadline = [Math]::Max(0, [int](($gatesDeadline - [DateTime]::UtcNow).TotalMilliseconds)) }
     if ($childDeadline -le 0) { throw 'The standard-user native gates exceeded their common deadline.' }
-    if ($RunGates) {
+    if ($RunGates -and $Phase -eq 'Shared') {
+        $sharedWait = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log')
+        $childCompleted = $sharedWait.completed
+    } elseif ($RunGates) {
         $installerWaitEvidence = Wait-CanaryChild -Process $child -GateStartedAt $gatesStartedAt -Deadline $gatesDeadline -OutputPath (Join-Path $FixtureRoot 'stdout.log') -ReserveInstaller
         $childCompleted = $installerWaitEvidence.completed
     } else { $childCompleted = $child.WaitForExit($childDeadline) }
+    if ($Phase -eq 'Shared') {
+        $receipt = $null
+        $sharedVersions = @(Get-CanarySharedIndices $script:CodexVersions.Count $SharedShard | ForEach-Object { $script:CodexVersions[$_] })
+        $sharedReceiptEvidence = Get-CanarySharedReceiptEvidence -Path $resultPath -Nonce $Nonce -Sid $sid -Completed $childCompleted -Receipt ([ref]$receipt) -AllowedVersions $sharedVersions
+        if (-not $childCompleted) { throw 'The standard-user shared phase timed out.' }
+        if ($sharedReceiptEvidence.outcome -ne 'valid') { throw 'The standard-user shared phase did not produce a valid receipt.' }
+        $receipt.PSObject.Properties.Remove('nonce'); $receipt.PSObject.Properties.Remove('sid'); $sharedOutcome = $receipt
+        if ($child.ExitCode -ne 0 -or $receipt.result -ne 'passed' -or $receipt.canary -cne 'passed' -or $receipt.rdpUsed -ne $true) { throw 'The standard-user native shared phase failed.' }
+        $installerCleanupConfirmed = $true
+        $sharedOutcome | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $sourceRoot 'windows-standard-user-results.json') -Encoding UTF8
+        $child.Dispose(); $child = $null
+        Remove-Item -LiteralPath $resultPath
+        return
+    }
     if (-not $childCompleted) { throw 'Standard-user fixture child timed out.' }
     if (Test-Path -LiteralPath $resultPath) {
         $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
@@ -594,7 +629,7 @@ try {
             & (Join-Path ([Environment]::GetFolderPath('System')) 'wevtutil.exe') sl $rdpClientLog ('/e:' + $rdpClientLogWasEnabled.ToString().ToLowerInvariant())
             if ($LASTEXITCODE -ne 0 -or [bool](Get-WinEvent -ListLog $rdpClientLog -ErrorAction Stop).IsEnabled -ne $rdpClientLogWasEnabled) { throw 'RDP diagnostic channel state was not restored.' }
         } },
-        { if ($user -and $Phase -eq 'Installer') { Remove-Canary $user.SID.Value } },
+        { if ($user -and ($Phase -eq 'Installer' -or $SharedShard -ge 0)) { Remove-Canary $user.SID.Value } },
         { if ($user -and $retainedSharedFixtures.Count -eq 0) { Remove-FixtureProfile $user.SID.Value $profileCleanupFacts } },
         { if ($user -and $retainedSharedFixtures.Count -eq 0) { Remove-LocalUser -SID $user.SID } },
         { if ($RunGates) {
@@ -613,7 +648,7 @@ try {
                              $failure = ($parsed | Out-String).Trim() | ConvertFrom-Json
                              if ($failure.phase -is [string] -and $failure.phase -in @('preflight', 'status-missing', 'start-initial', 'status-live', 'native-initialize', 'legacy-task-fixture', 'start-repair-active', 'stage-gui-successor', 'reject-unknown-successor-action', 'status-before-native-crash', 'crash-own-native', 'wait-task-recovery', 'promote-cold-successor', 'verify-recovered-native', 'cleanup-after-recovery', 'status-after-stop', 'foreign-port-refusal', 'cleanup-final', 'unknown') -and
                                  $failure.errorType -is [string] -and $failure.errorType -in @('assertion', 'error', 'type', 'range', 'reference', 'syntax', 'timeout', 'aggregate', 'other') -and
-                                 $failure.outcome -is [string] -and $failure.outcome -in @('codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other') -and
+                                 $failure.outcome -is [string] -and $failure.outcome -in @('codex-start-timeout', 'codex-start-spawn-error', 'codex-start-exit-nonzero', 'codex-status-timeout', 'codex-status-exit-retries-exhausted', 'other') -and
                                  $failure.cleanup -is [string] -and $failure.cleanup -in @('passed', 'unconfirmed')) {
                                  $ownerControlFailure.value = [ordered]@{ phase = [string]$failure.phase; errorType = [string]$failure.errorType; cleanup = [string]$failure.cleanup; outcome = [string]$failure.outcome }
                                  $ownerControlFailure.available = $true
@@ -651,13 +686,23 @@ try {
         if ($cleanupFailures.Count -ne 0) { $result.result = 'failed'; $result | Add-Member -NotePropertyName cleanupErrors -NotePropertyValue $cleanupFailures }
         $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $publishedResult -Encoding UTF8
         if ($RunGates -and $result.result -ne 'passed') {
-            $sharedDiagnosticName = 'shared-results-actual-desktop.json'
-            if ([string]$result.stage -match '^shared-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$') { $sharedDiagnosticName = 'shared-results-' + $Matches[1] + '.json' }
-            $sharedDiagnosticPath = Join-Path $sourceRoot $sharedDiagnosticName
+            $sharedDiagnosticName = $null
+            if ($parentStage -eq 'shared' -and $Phase -eq 'Shared') {
+                if ($sharedReceiptEvidence.outcome -eq 'valid' -and $sharedReceiptEvidence.reportVersion) { $sharedDiagnosticName = 'shared-results-' + $sharedReceiptEvidence.reportVersion + '.json' }
+            } elseif ($result.phase -eq 'Installer') {
+                $sharedDiagnosticName = 'shared-results-actual-desktop.json'
+                if ([string]$result.stage -match '^shared-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$' -and $Matches[1] -cin $script:CodexVersions) { $sharedDiagnosticName = 'shared-results-' + $Matches[1] + '.json' }
+            }
+            $sharedDiagnosticPath = if ($sharedDiagnosticName) { Join-Path $sourceRoot $sharedDiagnosticName } else { $null }
             $childStage = 'unknown'
             if ($result.phase -eq 'Installer' -and ($result.stage -in @('token', 'interactive-token', 'owner-control', 'owner-primitive', 'native-cleanup', 'desktop-appx-registration', 'shared-actual-desktop', 'installer', 'complete') -or [string]$result.stage -match '^shared-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$')) { $childStage = [string]$result.stage }
             $parentStage = if ($parentStage -in @('shared', 'rdp-session', 'installer')) { $parentStage } else { 'unknown' }
             $summary = [ordered]@{ stage = $parentStage; parentStage = $parentStage; childReceiptAvailable = $result.phase -eq 'Installer'; childStage = $childStage; reportAvailable = $false; sharedReportAvailable = $false }
+            if ($sharedWait) {
+                $summary.sharedWaitOutcome = $sharedWait.outcome
+                $summary.sharedChildExit = $sharedWait.exitOutcome
+                $summary.sharedReceipt = $sharedReceiptEvidence
+            }
             $summary.installerWaitOutcome = if ($installerWaitEvidence -and $installerWaitEvidence.outcome -in @('process-exited', 'deadline-expired')) { [string]$installerWaitEvidence.outcome } else { 'unknown' }
             $summary.installerReserveApplied = [bool]($installerWaitEvidence -and $installerWaitEvidence.installerReserveApplied)
             $summary.installerWaitRemainingMs = if ($installerWaitEvidence -and $installerWaitEvidence.remainingMs -is [int]) { [Math]::Max(0, [Math]::Min(11700000, [int]$installerWaitEvidence.remainingMs)) } else { 0 }
@@ -673,7 +718,7 @@ try {
                     elapsedMs = if ($_.elapsedMs -is [int] -or $_.elapsedMs -is [long]) { [Math]::Max(0, [Math]::Min(600000, [long]$_.elapsedMs)) } else { 0 }
                 } })
             }
-            if (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf) {
+            if ($sharedDiagnosticPath -and (Test-Path -LiteralPath $sharedDiagnosticPath -PathType Leaf)) {
                 try {
                     $sharedDiagnostic = Get-Content -LiteralPath $sharedDiagnosticPath -Raw | ConvertFrom-Json
                     $summary.reportAvailable = $true
@@ -682,8 +727,9 @@ try {
                     if ($sharedDiagnostic.failureType) { $summary.failureType = if ([string]$sharedDiagnostic.failureType -match '^[A-Za-z]{1,48}$') { [string]$sharedDiagnostic.failureType } else { 'other' } }
                     if ($sharedDiagnostic.failureLocation -and [string]$sharedDiagnostic.failureLocation.function -match '^[A-Za-z_][A-Za-z0-9_]{0,63}$' -and ($sharedDiagnostic.failureLocation.line -is [int] -or $sharedDiagnostic.failureLocation.line -is [long]) -and [long]$sharedDiagnostic.failureLocation.line -ge 1 -and [long]$sharedDiagnostic.failureLocation.line -le 100000) { $summary.failureLocation = [ordered]@{ function = [string]$sharedDiagnostic.failureLocation.function; line = [int]$sharedDiagnostic.failureLocation.line } }
                     if ($sharedDiagnostic.failureCode) { $summary.failureCode = if ([string]$sharedDiagnostic.failureCode -in @('native-background-terminals-not-empty', 'native-cancellation-queue-not-empty', 'engine-driver-exited-before-response')) { [string]$sharedDiagnostic.failureCode } else { 'other' } }
+                    if ($sharedDiagnostic.nativeStartFailure) { $summary.nativeStartFailure = Get-SafeNativeStartFailure -Diagnostic $sharedDiagnostic.nativeStartFailure }
                     if (($sharedDiagnostic.engineDriverExitCode -is [int] -or $sharedDiagnostic.engineDriverExitCode -is [long]) -and [long]$sharedDiagnostic.engineDriverExitCode -ge -2147483648 -and [long]$sharedDiagnostic.engineDriverExitCode -le 4294967295) { $summary.engineDriverExitCode = [long]$sharedDiagnostic.engineDriverExitCode }
-                    if ([string]$sharedDiagnostic.engineDriverStage -in @('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved', 'thread-catalog', 'engine-start', 'native-diagnostics', 'desktop-package-verification', 'ready', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection', 'windows-package-preparation', 'windows-package-verification', 'windows-version-command', 'windows-owner-start', 'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit')) { $summary.engineDriverStage = [string]$sharedDiagnostic.engineDriverStage }
+                    if ([string]$sharedDiagnostic.engineDriverStage -in @('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved', 'thread-catalog', 'engine-start', 'native-diagnostics', 'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection', 'windows-package-preparation', 'windows-package-verification', 'windows-version-command', 'windows-owner-start', 'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit')) { $summary.engineDriverStage = [string]$sharedDiagnostic.engineDriverStage }
                     if ($null -ne $sharedDiagnostic.PSObject.Properties['engineDriverOperation']) {
                         $driverOperation = $sharedDiagnostic.engineDriverOperation
                         $summary.engineDriverOperation = if ($driverOperation -is [string] -and $driverOperation -cin @('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'snapshot-process', 'ingest', 'other')) { [string]$driverOperation } else { 'other' }
@@ -701,7 +747,7 @@ try {
                             resource = if ($_.resource -in @('engine-driver-process', 'desktop-shim-process', 'direct-websocket', 'native-owner', 'native-daemon')) { [string]$_.resource } else { 'other' }
                             failureCode = if ($_.failureCode -in @('native-background-terminals-not-empty', 'native-cancellation-queue-not-empty', 'engine-driver-exited-before-response')) { [string]$_.failureCode } elseif ($_.failureCode) { 'other' } else { $null }
                             engineDriverExitCode = if ($_.engineDriverExitCode -is [int] -or $_.engineDriverExitCode -is [long]) { [Math]::Max(-2147483648, [Math]::Min(4294967295, [long]$_.engineDriverExitCode)) } else { $null }
-                            engineDriverStage = if ($_.engineDriverStage -in @('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved', 'thread-catalog', 'engine-start', 'native-diagnostics', 'desktop-package-verification', 'ready', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection', 'windows-package-preparation', 'windows-package-verification', 'windows-version-command', 'windows-owner-start', 'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit')) { [string]$_.engineDriverStage } else { $null }
+                            engineDriverStage = if ($_.engineDriverStage -in @('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved', 'thread-catalog', 'engine-start', 'native-diagnostics', 'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection', 'windows-package-preparation', 'windows-package-verification', 'windows-version-command', 'windows-owner-start', 'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification', 'engine-close-request', 'engine-close-ack', 'engine-close-process-exit')) { [string]$_.engineDriverStage } else { $null }
                             failureLocation = if ($_.failureLocation -and [string]$_.failureLocation.function -match '^[A-Za-z_][A-Za-z0-9_]{0,63}$' -and ($_.failureLocation.line -is [int] -or $_.failureLocation.line -is [long]) -and [long]$_.failureLocation.line -ge 1 -and [long]$_.failureLocation.line -le 100000) { [ordered]@{ function = [string]$_.failureLocation.function; line = [int]$_.failureLocation.line } } else { $null }
                         } })
                     }
