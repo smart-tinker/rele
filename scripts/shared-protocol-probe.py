@@ -66,6 +66,10 @@ def safe_engine_driver_stage(value):
                               'engine-close-request', 'engine-close-ack', 'engine-close-process-exit') else None
 
 
+def safe_engine_driver_operation(value):
+    return value if value in ('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'snapshot-process', 'ingest', 'other') else 'other'
+
+
 def safe_failure_location(error):
     source = Path(__file__).resolve()
     frame = error.__traceback__
@@ -242,6 +246,9 @@ def public_console_report(report):
     driver_stage = safe_engine_driver_stage(report.get('engineDriverStage'))
     if driver_stage:
         output['engineDriverStage'] = driver_stage
+    operation = report.get('engineDriverOperation')
+    if operation is not None:
+        output['engineDriverOperation'] = safe_engine_driver_operation(operation)
     diagnostics = report.get('engineDriverDiagnostics')
     if isinstance(diagnostics, list):
         safe_diagnostics = [safe_engine_driver_diagnostic(item) for item in diagnostics[-4:]]
@@ -466,7 +473,25 @@ class EngineDriver:
         await self.process.stdin.drain()
         # Cancellation may repeat Windows generation proofs, each with 30-second subprocess limits.
         timeout = ENGINE_CANCEL_READ_TIMEOUT_SECONDS if action == 'cancel' else ENGINE_WAIT_READ_TIMEOUT_SECONDS if action == 'wait' else ENGINE_READ_TIMEOUT_SECONDS
-        return await self.read(timeout)
+        operation = 'other'
+        if action == 'cancel':
+            operation = 'cancel'
+        elif action == 'wait':
+            if fields.get('status') == 'running':
+                operation = 'wait-running'
+            elif fields.get('status') == 'waiting_approval':
+                operation = 'wait-approval'
+            elif 'status' not in fields:
+                operation = 'wait-completion'
+        elif action == 'snapshot' and 'processId' in fields:
+            operation = 'snapshot-process'
+        elif action == 'ingest':
+            operation = 'ingest'
+        try:
+            return await self.read(timeout)
+        except Exception as error:
+            error.engine_driver_operation = operation
+            raise
 
     async def close(self):
         if self.process.returncode is None:
@@ -1444,6 +1469,9 @@ enabled=false
         driver_stage = safe_engine_driver_stage(getattr(error, 'engine_driver_stage', None))
         if driver_stage:
             report['engineDriverStage'] = driver_stage
+        driver_operation = getattr(error, 'engine_driver_operation', None)
+        if driver_operation is not None:
+            report['engineDriverOperation'] = safe_engine_driver_operation(driver_operation)
         diagnostics = getattr(error, 'engine_driver_diagnostics', None)
         if isinstance(diagnostics, list):
             report['engineDriverDiagnostics'] = diagnostics

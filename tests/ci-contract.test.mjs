@@ -739,6 +739,79 @@ test('Windows codex-start reports only the bounded validation phase on failure',
  } finally { await rm(root,{recursive:true,force:true}); }
 });
 
+test('Windows canary forwards bounded driver operation from a versioned shared report', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const summaryStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
+ const summaryEnd=canary.indexOf('\n    }\n    if ($cleanupFailures.Count -ne 0)',summaryStart);
+ assert.ok(summaryStart>=0&&summaryEnd>summaryStart,'isolate the production Windows summary');
+ if(process.platform!=='win32') { t.skip('execute the production Windows summary on Windows'); return; }
+ const rootDir=await mkdtemp(path.join(tmpdir(),'rele-driver-operation-summary-'));
+ const sourceRoot=path.join(rootDir,'published');
+ try {
+  await mkdir(sourceRoot,{recursive:true});
+  const script=[
+   '$ErrorActionPreference = "Stop"',
+   '$RunGates = $true',
+   '$script:CodexVersions = @("0.174.0-alpha.17")',
+   '$Phase = "Installer"',
+   '$installerReceiptOutcome = "verified"',
+   '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
+   '$result = ConvertFrom-Json -InputObject $env:RELE_TEST_RESULT',
+   '$parentStage="installer"; $installerWaitEvidence=$null; $sharedOutcome=$null; $rdp=$null; $rdpStartedAt=$null; $rdpTransport=@{}; $rdpModeBefore=$null; $rdpModeAfter=$null',
+   '$profileCleanupFacts=@{}; $retainedSharedFixtures=@(); $installerChildStarted=$true; $installerCleanupConfirmed=$false',
+   '$cleanupFailures=@(); $ownerControlFailure=@{available=$false;value=$null}',
+   canary.slice(summaryStart,summaryEnd),
+  ].join('\n');
+  const {spawnSync}=await import('node:child_process');
+  const result={phase:'Installer',stage:'shared-0.174.0-alpha.17',result:'failed',selfElevated:false};
+  const runSummary=async shared => {
+   await writeFile(path.join(sourceRoot,'shared-results-0.174.0-alpha.17.json'),JSON.stringify(shared),'utf8');
+   const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+    encoding:'utf8',timeout:20000,
+    env:{...process.env,RELE_TEST_SOURCE_ROOT:sourceRoot,RELE_TEST_RESULT:JSON.stringify(result)}
+   });
+   assert.equal(run.status,0,run.stderr);
+   const prefix='Windows canary bounded diagnostic: ',output=run.stdout.trim();
+   assert.ok(output.startsWith(prefix),output);
+   return {output,published:JSON.parse(output.slice(prefix.length))};
+  };
+  const checks=Object.fromEntries(Array.from({length:9},(_,index)=>['check'+index,true]));
+  const shared={
+   result:'failed',failureType:'RuntimeError',failureCode:'engine-driver-exited-before-response',
+   engineDriverExitCode:17,engineDriverOperation:'wait-running',codexVersion:'0.174.0-alpha.17',
+   requestId:'PRIVATE_REQUEST',exception:'PRIVATE_PRIMARY_DETAIL',
+   cleanupErrors:[{operation:'engine.close',errorType:'AssertionError',elapsedMs:12,resource:'engine-driver-process',message:'PRIVATE_CLEANUP_DETAIL'}],
+   checks
+  };
+  const {output,published}=await runSummary(shared);
+  assert.deepEqual({
+   stage:published.stage,parentStage:published.parentStage,childReceiptAvailable:published.childReceiptAvailable,
+   childStage:published.childStage,reportAvailable:published.reportAvailable,sharedReportAvailable:published.sharedReportAvailable,
+   result:published.result,failureType:published.failureType,failureCode:published.failureCode,
+   engineDriverExitCode:published.engineDriverExitCode,engineDriverOperation:published.engineDriverOperation,
+   codexVersion:published.codexVersion,checksPassed:published.checksPassed,checksFailed:published.checksFailed,
+   cleanupErrors:published.cleanupErrors,
+  },{
+   stage:'installer',parentStage:'installer',childReceiptAvailable:true,
+   childStage:'shared-0.174.0-alpha.17',reportAvailable:true,sharedReportAvailable:true,
+   result:'failed',failureType:'RuntimeError',failureCode:'engine-driver-exited-before-response',
+   engineDriverExitCode:17,engineDriverOperation:'wait-running',codexVersion:'0.174.0-alpha.17',
+   checksPassed:9,checksFailed:0,
+   cleanupErrors:[{operation:'engine.close',errorType:'AssertionError',elapsedMs:12,resource:'engine-driver-process',failureCode:null,engineDriverExitCode:null,engineDriverStage:null,failureLocation:null}],
+  });
+  assert.doesNotMatch(output,/PRIVATE_PRIMARY_DETAIL|PRIVATE_CLEANUP_DETAIL|PRIVATE_REQUEST/u);
+  for(const allowedOperation of ['snapshot-process','ingest']) {
+   const projected=await runSummary({...shared,engineDriverOperation:allowedOperation});
+   assert.equal(projected.published.engineDriverOperation,allowedOperation);
+  }
+  for(const invalidOperation of ['private-dispatch-operation','WAIT-RUNNING']) {
+   const unknown=await runSummary({...shared,engineDriverOperation:invalidOperation});
+   assert.equal(unknown.published.engineDriverOperation,'other');
+   assert.doesNotMatch(unknown.output,/private-dispatch-operation|WAIT-RUNNING|PRIVATE_PRIMARY_DETAIL|PRIVATE_REQUEST/u);
+  }
+ } finally { await rm(rootDir,{recursive:true,force:true}); }
+});
+
 test('Windows canary forwards only bounded shared startup diagnostics', async t=>{
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');
  assert.ok(canary.includes(". (Join-Path $PSScriptRoot 'shared-engine-diagnostics.ps1')"),
