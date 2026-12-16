@@ -850,6 +850,7 @@ test('Windows canary summary reads the versioned .171 report and rejects uncorre
   const script=[
    '$ErrorActionPreference = "Stop"',
    '$RunGates = $true',
+   '$script:CodexVersions = @("0.171.0-alpha.13.2")',
    '$sourceRoot = $env:RELE_TEST_SOURCE_ROOT',
    '$parentStage = "installer"',
    '$installerWaitEvidence = $null',
