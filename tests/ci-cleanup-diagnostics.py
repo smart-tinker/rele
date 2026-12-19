@@ -258,6 +258,43 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
+    def test_desktop_selection_start_survives_eof_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+
+        class Process:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_data((
+                    '{"probeStage":"windows-desktop-selection"}\n'
+                    '{"probeDiagnostic":{"kind":"windows-desktop-selection","outcome":"candidate-resolution-start","message":"PRIVATE_MESSAGE","path":"PRIVATE_PATH"}}\n'
+                    '{"probeDiagnostic":{"kind":"windows-desktop-selection","outcome":"candidate-resolution-failed","message":"PRIVATE_MESSAGE","path":"PRIVATE_PATH"}}\n'
+                ).encode())
+                self.stdout.feed_eof()
+                self.returncode = 1
+
+        async def read_eof():
+            driver = helpers['EngineDriver'](Process())
+            with self.assertRaises(RuntimeError) as raised:
+                await driver.read()
+            report = helpers['public_console_report']({
+                'result': 'failed',
+                'failureType': 'RuntimeError',
+                'engineDriverStage': getattr(raised.exception, 'engine_driver_stage', None),
+                'engineDriverDiagnostics': getattr(raised.exception, 'engine_driver_diagnostics', []),
+                'exception': 'PRIVATE_MESSAGE',
+                'stderrTail': ['PRIVATE_PATH'],
+            })
+            self.assertEqual(report['engineDriverStage'], 'windows-desktop-selection')
+            self.assertEqual(report['engineDriverDiagnostics'], [
+                {'kind': 'windows-desktop-selection', 'outcome': 'candidate-resolution-start'},
+            ])
+            serialized = json.dumps(report)
+            for private in ('PRIVATE_MESSAGE', 'PRIVATE_PATH', 'message', 'path', 'exception', 'stderrTail',
+                            'candidate-resolution-failed'):
+                self.assertNotIn(private, serialized)
+
+        asyncio.run(read_eof())
+
     def test_native_start_phase_is_allowlisted_and_redacted(self):
         safe = load_helpers(self)['safe_engine_driver_diagnostic']
         self.assertEqual(safe({'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain',

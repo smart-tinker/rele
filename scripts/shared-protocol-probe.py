@@ -164,6 +164,8 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if isinstance(kind, str) and kind == 'windows-desktop-selection' and isinstance(outcome, str) and outcome == 'candidate-resolution-start':
+        return {'kind': kind, 'outcome': outcome}
     if kind == 'windows-native-start' and value.get('phase') in (
             'validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') and value.get('reason') in (
             'uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'):

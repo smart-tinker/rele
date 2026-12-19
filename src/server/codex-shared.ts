@@ -42,7 +42,8 @@ type WindowsSharedProbeDiagnostic =
   | { kind: 'windows-owner-start'; outcome: 'timeout' | 'output-limit' | 'spawn-error' | 'nonzero-exit' | 'exit-unconfirmed' | 'invalid-receipt' | 'other' }
   | { kind: 'windows-owner-status'; outcome: 'command-failed' }
   | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' }
-  | { kind: 'windows-owner-executable'; outcome: WindowsOwnerExecutableOutcome };
+  | { kind: 'windows-owner-executable'; outcome: WindowsOwnerExecutableOutcome }
+  | { kind: 'windows-desktop-selection'; outcome: 'candidate-resolution-start' };
 function reportWindowsSharedProbeDiagnostic(env: NodeJS.ProcessEnv, probeDiagnostic: WindowsSharedProbeDiagnostic): void {
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeDiagnostic }) + '\n');
 }
@@ -530,6 +531,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       });
       const candidateResults: { source: string; version: string; result: string }[] = [];
       const seen = new Set<string>();
+      if (candidates.length > 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-desktop-selection', outcome: 'candidate-resolution-start' });
       for (const candidate of candidates) {
         const key = path.win32.normalize(candidate.executable).toLowerCase();
         if (seen.has(key)) continue;
