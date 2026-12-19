@@ -27,7 +27,7 @@ import websockets
 from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
-VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1']
+VERSIONS = ['0.163.0', '0.163.0-alpha.10.2', '0.163.0-alpha.11', '0.163.0-alpha.11.2', '0.164.0-alpha.11.1', '0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.166.0-alpha.6', '0.167.0-alpha.3.2', '0.167.0-alpha.4.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5']
 REPO = Path(__file__).resolve().parent.parent
 NODE = shutil.which('node')
 DRIVER = REPO / 'scripts/probe-shared-codex.ts'
@@ -58,12 +58,16 @@ def safe_failure_code(error):
 def safe_engine_driver_stage(value):
     return value if value in ('codex-connect', 'shared-codex-resolution', 'shared-codex-resolved',
                               'thread-catalog', 'engine-start', 'native-diagnostics',
-                              'desktop-package-verification', 'ready', 'windows-installation',
+                              'desktop-package-verification', 'ready', 'windows-profile-resolution', 'windows-installation',
                               'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
                               'windows-package-preparation', 'windows-package-verification',
                               'windows-version-command', 'windows-owner-start', 'windows-owner-receipt',
                               'windows-owner-executable', 'windows-socket-verification',
                               'engine-close-request', 'engine-close-ack', 'engine-close-process-exit') else None
+
+
+def safe_engine_driver_operation(value):
+    return value if value in ('wait-running', 'wait-approval', 'wait-completion', 'cancel', 'snapshot-process', 'ingest', 'other') else 'other'
 
 
 def safe_failure_location(error):
@@ -90,6 +94,28 @@ def public_failure_location(value):
             and isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 100000:
         return {'function': function, 'line': line}
     return None
+
+
+# shortcut: 4 KiB stdout envelope, revisit if the native failure JSON contract grows.
+def safe_native_start_failure(operation, exit_code, output):
+    if operation not in ('start', 'restart'):
+        return None
+    details = {}
+    if isinstance(output, (bytes, str)) and len(output) <= 4096:
+        try:
+            details = json.loads(output)
+        except (TypeError, ValueError):
+            pass
+    if not isinstance(details, dict):
+        details = {}
+    return {
+        'operation': operation,
+        'exitCode': max(-(2**31), min(2**32 - 1, exit_code))
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
+        'status': details.get('status') if details.get('status') in ('uncertain', 'refused') else 'unknown',
+        'reasonCode': details.get('reasonCode') if details.get('reasonCode') in (
+            'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+    }
 
 
 def safe_engine_driver_diagnostic(value):
@@ -138,10 +164,21 @@ def safe_engine_driver_diagnostic(value):
         }
     kind = value.get('kind')
     outcome = value.get('outcome')
+    if kind == 'windows-native-start' and value.get('phase') in (
+            'validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait') and value.get('reason') in (
+            'uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'):
+        return {'kind': kind, 'phase': value['phase'], 'reason': value['reason']}
+    if kind == 'windows-owner-start' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+        return {'kind': 'windows-owner-start', 'outcome': outcome}
     if kind == 'windows-owner-status' and outcome in ('command-failed',):
         return {'kind': 'windows-owner-status', 'outcome': outcome}
     if kind == 'windows-owner-readiness' and outcome in ('listener-not-ready',):
         return {'kind': 'windows-owner-readiness', 'outcome': outcome}
+    if kind == 'windows-owner-executable' and outcome in (
+            'timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version',
+            'path-resolution-error', 'path-mismatch', 'other'):
+        return {'kind': 'windows-owner-executable', 'outcome': outcome}
     return None
 
 
@@ -177,6 +214,107 @@ def cleanup_failure_message(primary_error, cleanup_errors):
     return f'Isolated fixture cleanup failed: {operations}'
 
 
+def safe_shell_start_evidence(value):
+    if not isinstance(value, dict):
+        return None
+    request_statuses = ('queued', 'transcribing', 'starting', 'running', 'waiting_approval',
+                        'completed', 'failed', 'interrupted', 'cancelled', 'uncertain')
+    correlations = ('matched', 'missing', 'ambiguous', 'unknown')
+    actions = ('initial', 'final', 'hold', 'shell', 'approval', 'question', 'other')
+    results = ('pending', 'sent', 'disconnected', 'other')
+    request_correlation = value.get('requestCorrelation')
+    request_status = value.get('requestStatus')
+    approval_correlation = value.get('approvalCorrelation')
+    approval_status = value.get('approvalStatus')
+    approval_method = value.get('approvalMethod')
+    provider_correlation = value.get('providerCorrelation')
+    request_matched = type(request_correlation) is str and request_correlation == 'matched'
+    approval_matched = request_matched and type(approval_correlation) is str and approval_correlation == 'matched'
+    provider_matched = request_matched and type(provider_correlation) is str and provider_correlation == 'matched'
+    provider_actions = []
+    raw_actions = value.get('providerActions')
+    if isinstance(raw_actions, list):
+        for item in raw_actions[-8:]:
+            if not isinstance(item, dict):
+                continue
+            action = item.get('action')
+            result = item.get('result')
+            if type(action) is str and action in actions and type(result) is str and result in results:
+                provider_actions.append({'action': action, 'result': result})
+    shell_action_sent = (request_matched and provider_matched and value.get('shellActionSent') is True
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
+    approval_accepted = (value.get('approvalAccepted') is True and approval_matched
+                         and type(approval_method) is str and approval_method == 'commandExecution')
+    return {
+        'requestCorrelation': request_correlation if type(request_correlation) is str and request_correlation in correlations else 'unknown',
+        'requestStatus': request_status if type(request_status) is str and request_status in request_statuses else 'unknown',
+        'approvalCorrelation': approval_correlation if type(approval_correlation) is str and approval_correlation in correlations else 'unknown',
+        'approvalStatus': approval_status if type(approval_status) is str and approval_status in ('pending', 'answered', 'expired') else 'unknown',
+        'approvalMethod': approval_method if type(approval_method) is str and approval_method in ('commandExecution', 'other') else 'unknown',
+        'approvalAccepted': approval_accepted,
+        'providerCorrelation': provider_correlation if type(provider_correlation) is str and provider_correlation in ('matched', 'missing', 'unknown') else 'unknown',
+        'providerActions': provider_actions,
+        'providerActionsTruncated': value.get('providerActionsTruncated') is True
+            or isinstance(raw_actions, list) and len(raw_actions) > 8,
+        'shellActionSent': shell_action_sent,
+        'shellChildReady': shell_action_sent and value.get('shellChildReady') is True,
+    }
+
+
+def shell_start_evidence(snapshot, provider_records, provider_trace, approval_accepted=False, ready_file_exists=False):
+    requests = snapshot.get('requests') if isinstance(snapshot, dict) and isinstance(snapshot.get('requests'), list) else []
+    cancel_requests = [row for row in requests if isinstance(row, dict) and row.get('eventId') == 'cancel']
+    request = cancel_requests[0] if len(cancel_requests) == 1 and isinstance(cancel_requests[0].get('id'), str) and cancel_requests[0]['id'] else None
+    request_correlation = 'ambiguous' if len(cancel_requests) > 1 else 'matched' if request else 'missing' if not cancel_requests else 'unknown'
+    request_status = request.get('status') if request and request.get('status') in (
+        'queued', 'transcribing', 'starting', 'running', 'waiting_approval', 'completed',
+        'failed', 'interrupted', 'cancelled', 'uncertain') else 'unknown'
+    snapshot_approvals = snapshot.get('approvals') if isinstance(snapshot, dict) and isinstance(snapshot.get('approvals'), list) else []
+    approvals = [row for row in snapshot_approvals if request and isinstance(row, dict) and row.get('requestId') == request['id']]
+    approval_correlation = (
+        'ambiguous' if request_correlation == 'ambiguous' else
+        'unknown' if request_correlation == 'unknown' else
+        'missing' if not approvals else
+        'matched' if len(approvals) == 1 else 'ambiguous')
+    approval = approvals[0] if len(approvals) == 1 else None
+    approval_status = approval.get('status') if approval and approval.get('status') in ('pending', 'answered', 'expired') else 'unknown'
+    approval_method = 'commandExecution' if approval and approval.get('method') == 'item/commandExecution/requestApproval' else 'other' if approval else 'unknown'
+    provider_actions = []
+    provider_correlation = 'unknown'
+    if isinstance(provider_records, list) and isinstance(provider_trace, list) and len(provider_records) == len(provider_trace):
+        for body, trace in zip(provider_records, provider_trace):
+            inputs = body.get('input') if isinstance(body, dict) and isinstance(body.get('input'), list) else []
+            latest_user = next((item for item in reversed(inputs) if isinstance(item, dict) and item.get('role') == 'user'), {})
+            content = latest_user.get('content') if isinstance(latest_user, dict) and isinstance(latest_user.get('content'), list) else []
+            is_cancel = any(isinstance(part, dict) and isinstance(part.get('text'), str)
+                            and 'shared-cancel-request' in part['text'] for part in content)
+            if not is_cancel:
+                continue
+            action = trace.get('action') if isinstance(trace, dict) else None
+            result = trace.get('result') if isinstance(trace, dict) else None
+            provider_actions.append({
+                'action': action if type(action) is str and action in ('initial', 'final', 'hold', 'shell', 'approval', 'question') else 'other',
+                'result': result if type(result) is str and result in ('pending', 'sent', 'disconnected') else 'other',
+            })
+        provider_correlation = 'matched' if provider_actions else 'missing'
+    shell_action_sent = (request_correlation == 'matched' and provider_correlation == 'matched'
+                         and any(item['action'] == 'shell' and item['result'] == 'sent' for item in provider_actions))
+    evidence = safe_shell_start_evidence({
+        'requestCorrelation': request_correlation,
+        'requestStatus': request_status,
+        'approvalCorrelation': approval_correlation,
+        'approvalStatus': approval_status,
+        'approvalMethod': approval_method,
+        'approvalAccepted': approval_accepted is True and request_correlation == 'matched'
+            and approval_correlation == 'matched' and approval_method == 'commandExecution',
+        'providerCorrelation': provider_correlation,
+        'providerActions': provider_actions,
+        'providerActionsTruncated': len(provider_actions) > 8,
+        'shellActionSent': shell_action_sent,
+        'shellChildReady': ready_file_exists is True and shell_action_sent,
+    })
+    return request, approvals, evidence
+
 def public_console_report(report):
     checks = report.get('checks') if isinstance(report.get('checks'), dict) else {}
     output = {
@@ -186,6 +324,9 @@ def public_console_report(report):
         'cleanupErrors': [],
         'retainedFixture': bool(report.get('retainedFixture')),
     }
+    shell_start = safe_shell_start_evidence(report.get('shellStartEvidence'))
+    if shell_start:
+        output['shellStartEvidence'] = shell_start
     failure_type = report.get('failureType')
     if isinstance(failure_type, str) and re.fullmatch(r'[A-Za-z]{1,48}', failure_type):
         output['failureType'] = failure_type
@@ -195,9 +336,23 @@ def public_console_report(report):
     failure_code = report.get('failureCode')
     if failure_code in ('native-background-terminals-not-empty', 'native-cancellation-queue-not-empty', 'engine-driver-exited-before-response'):
         output['failureCode'] = failure_code
+    native_failure = report.get('nativeStartFailure')
+    if isinstance(native_failure, dict) and native_failure.get('operation') in ('start', 'restart'):
+        native_exit = native_failure.get('exitCode')
+        output['nativeStartFailure'] = {
+            'operation': native_failure['operation'],
+            'exitCode': max(-(2**31), min(2**32 - 1, native_exit))
+                if isinstance(native_exit, int) and not isinstance(native_exit, bool) else None,
+            'status': native_failure.get('status') if native_failure.get('status') in ('uncertain', 'refused') else 'unknown',
+            'reasonCode': native_failure.get('reasonCode') if native_failure.get('reasonCode') in (
+                'uncertain', 'clients-open', 'unsupported-diagnostics', 'busy') else 'unknown',
+        }
     driver_stage = safe_engine_driver_stage(report.get('engineDriverStage'))
     if driver_stage:
         output['engineDriverStage'] = driver_stage
+    operation = report.get('engineDriverOperation')
+    if operation is not None:
+        output['engineDriverOperation'] = safe_engine_driver_operation(operation)
     diagnostics = report.get('engineDriverDiagnostics')
     if isinstance(diagnostics, list):
         safe_diagnostics = [safe_engine_driver_diagnostic(item) for item in diagnostics[-4:]]
@@ -422,7 +577,25 @@ class EngineDriver:
         await self.process.stdin.drain()
         # Cancellation may repeat Windows generation proofs, each with 30-second subprocess limits.
         timeout = ENGINE_CANCEL_READ_TIMEOUT_SECONDS if action == 'cancel' else ENGINE_WAIT_READ_TIMEOUT_SECONDS if action == 'wait' else ENGINE_READ_TIMEOUT_SECONDS
-        return await self.read(timeout)
+        operation = 'other'
+        if action == 'cancel':
+            operation = 'cancel'
+        elif action == 'wait':
+            if fields.get('status') == 'running':
+                operation = 'wait-running'
+            elif fields.get('status') == 'waiting_approval':
+                operation = 'wait-approval'
+            elif 'status' not in fields:
+                operation = 'wait-completion'
+        elif action == 'snapshot' and 'processId' in fields:
+            operation = 'snapshot-process'
+        elif action == 'ingest':
+            operation = 'ingest'
+        try:
+            return await self.read(timeout)
+        except Exception as error:
+            error.engine_driver_operation = operation
+            raise
 
     async def close(self):
         if self.process.returncode is None:
@@ -701,6 +874,8 @@ else { console.log(JSON.stringify(stopInstallerCodex(target))); }
             process = await spawn([str(fixture['application'] / 'Rele.exe'), 'codex-start', '--quiet',
                 '--codex-executable', str(executable), '--codex-home', env['CODEX_HOME']], env, root)
             output = await output_and_exit(process, 45)
+            if process.returncode != 0:
+                report['nativeStartFailure'] = safe_native_start_failure(operation, process.returncode, output)
             assert process.returncode == 0, (operation, errors[-10:])
             receipt = json.loads(output)
             assert receipt['status'] in ('started', 'alreadyRunning') and receipt['codexHome'] == env['CODEX_HOME']
@@ -1222,10 +1397,14 @@ enabled=false
                 'sandbox_permissions': 'require_escalated', 'justification': 'Run only the bounded disposable shell cancellation fixture.'}),
                 ('hold', hold_cancel)])
             before = len(records)
+            approval_accepted = False
             await engine.command('ingest', platform='telegram', eventId='cancel', text='shared-cancel-request')
             deadline = asyncio.get_running_loop().time() + ENGINE_SHARED_SHELL_START_TIMEOUT_SECONDS
             while True:
                 pending = await engine.command('snapshot')
+                _, _, evidence = shell_start_evidence(
+                    pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
+                report['shellStartEvidence'] = evidence
                 shell_approvals = [item for item in pending['approvals'] if item['status'] == 'pending']
                 if shell_approvals or ready_file.is_file():
                     break
@@ -1237,7 +1416,12 @@ enabled=false
             assert len(shell_approvals) <= 1 and all(item['method'] == 'item/commandExecution/requestApproval' and item['requestId'] == next(row['id'] for row in pending['requests'] if row['eventId'] == 'cancel') for item in shell_approvals), 'Unexpected shell approval'
             if shell_approvals:
                 await engine.command('answer', approvalId=shell_approvals[0]['id'], decision='accept')
+                approval_accepted = True
+                _, _, report['shellStartEvidence'] = shell_start_evidence(
+                    pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
             await asyncio.wait_for(wait_records(before + 2), 25)
+            _, _, report['shellStartEvidence'] = shell_start_evidence(
+                pending, records[before:], provider_trace[before:], approval_accepted, ready_file.is_file())
             assert ready_file.is_file(), 'Bounded shell child did not start'
             shell_deadline = asyncio.get_running_loop().time() + shell_delay + 1
             if args.expected_version == '0.166.0-alpha.6':
@@ -1398,6 +1582,9 @@ enabled=false
         driver_stage = safe_engine_driver_stage(getattr(error, 'engine_driver_stage', None))
         if driver_stage:
             report['engineDriverStage'] = driver_stage
+        driver_operation = getattr(error, 'engine_driver_operation', None)
+        if driver_operation is not None:
+            report['engineDriverOperation'] = safe_engine_driver_operation(driver_operation)
         diagnostics = getattr(error, 'engine_driver_diagnostics', None)
         if isinstance(diagnostics, list):
             report['engineDriverDiagnostics'] = diagnostics
