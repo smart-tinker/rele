@@ -964,7 +964,8 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
   'forward only sanitized EngineDriver startup diagnostics from the bounded report');
  const helper=await readFile(new URL('../scripts/windows/shared-engine-diagnostics.ps1',import.meta.url),'utf8');
  for(const field of ['codex-connect-error','windows-desktop-candidates','SharedCodexError','shared-cli-unavailable','desktop-install','candidate-resolution-failed','discovered','unsupported-version','version-unconfirmed','windows-owner-status','windows-owner-readiness','windows-owner-executable','command-failed','listener-not-ready',
-  'timeout','output-limit','spawn-error','nonzero-exit','exit-unconfirmed','invalid-output','unsupported-version','path-resolution-error','path-mismatch'])
+  'timeout','output-limit','spawn-error','nonzero-exit','exit-unconfirmed','invalid-output','unsupported-version','path-resolution-error','path-mismatch',
+  'windows-desktop-selection','candidate-resolution-start'])
   assert.ok(helper.includes(field),`the wrapper allowlist must retain ${field}`);
  assert.doesNotMatch(helper,/\.message|\.path|stderrTail|exception/u,'the wrapper must not read raw exception or path fields');
  if(process.platform!=='win32') { t.skip('PowerShell behavior is exercised by the Windows unit job'); return; }
@@ -1020,6 +1021,15 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
   {kind:'windows-owner-executable',outcome:'unsupported-version'},
  ]);
  assert.doesNotMatch(ownerResult.stdout,/private|message|stderrTail|exception/u);
+ const selectionInput=JSON.stringify([
+  {kind:'windows-desktop-selection',outcome:'candidate-resolution-start',message:'private failure',path:'PRIVATE_PATH'},
+  {kind:'windows-desktop-selection',outcome:'candidate-resolution-failed',message:'private failure',path:'PRIVATE_PATH'},
+ ]);
+ const selectionScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${selectionInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
+ const selectionResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',selectionScript],{encoding:'utf8'});
+ assert.equal(selectionResult.status,0,selectionResult.stderr);
+ assert.deepEqual(JSON.parse(selectionResult.stdout.trim()),{kind:'windows-desktop-selection',outcome:'candidate-resolution-start'});
+ assert.doesNotMatch(selectionResult.stdout,/private|message|PRIVATE_PATH/u);
  const connectInput=JSON.stringify([{kind:'codex-connect-error',errorClass:'SharedCodexError',errorCode:'shared-cli-unavailable',message:'private failure',path:'private/path'}]);
  const connectScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${connectInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
  const connectResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',connectScript],{encoding:'utf8'});
@@ -1030,6 +1040,7 @@ test('Windows canary forwards only bounded shared startup diagnostics', async t=
    {kind:'windows-owner-start',outcome:'private-outcome',path:'private/path'},
    {kind:'windows-owner-status',outcome:'private-outcome',message:'private failure'},
    {kind:'windows-owner-executable',outcome:'private-outcome',path:'private/path'},
+   {kind:'windows-desktop-selection',outcome:'candidate-resolution-failed',path:'PRIVATE_PATH'},
   ]);
   const unknownScript=`. '${helperPath}'\n$rows = ConvertFrom-Json -InputObject '${unknownInput}'\nGet-SafeEngineDriverDiagnostics -Diagnostics $rows | ConvertTo-Json -Compress -Depth 5`;
   const unknownResult=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',unknownScript],{encoding:'utf8'});
