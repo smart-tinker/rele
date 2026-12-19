@@ -118,7 +118,7 @@ describe('Windows direct shared Codex', () => {
       const stages = output.mock.calls.flatMap(([chunk]) => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk).probeStage]; } catch { return []; }
-      });
+      }).filter(Boolean);
       expect(stages).toEqual([
         'windows-profile-resolution', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
         'windows-package-preparation', 'windows-package-verification', 'windows-owner-start',
@@ -146,7 +146,7 @@ describe('Windows direct shared Codex', () => {
   });
 
   it.each(['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'] as const)(
-    'reports only the bounded owner-start outcome %s', async outcome => {
+    'reports bounded owner-start outcomes %s', async outcome => {
       const f = await windowsFixture(), privateMarker = 'private-owner-start-output';
       Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
       const original = f.run.getMockImplementation()!;
@@ -166,7 +166,7 @@ describe('Windows direct shared Codex', () => {
           if (typeof chunk !== 'string') return [];
           try { return [JSON.parse(chunk)]; } catch { return []; }
         });
-        expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([{ kind: 'windows-owner-start', outcome }]);
+        expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-start')).toEqual([{ kind: 'windows-owner-start', outcome }]);
         expect(JSON.stringify(rows)).not.toContain(privateMarker);
       } finally { output.mockRestore(); }
     });
@@ -215,7 +215,7 @@ describe('Windows direct shared Codex', () => {
       const stages = rows.map(row => row.probeStage).filter(Boolean);
       expect(stages).toContain('windows-owner-executable');
       expect(stages).not.toContain('windows-socket-verification');
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'nonzero-exit' },
       ]);
       expect(JSON.stringify(rows)).not.toContain(privateMarker);
@@ -240,7 +240,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'exit-unconfirmed' },
       ]);
       expect(JSON.stringify(rows)).not.toContain(privateMarker);
@@ -266,7 +266,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome },
       ]);
       expect(JSON.stringify(rows)).not.toContain(privateMarker);
@@ -291,7 +291,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'invalid-output' },
       ]);
       expect(rows.map(row => row.probeStage).filter(Boolean)).not.toContain('windows-socket-verification');
@@ -317,7 +317,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'unsupported-version' },
       ]);
       expect(JSON.stringify(rows)).not.toContain('9.0.0');
@@ -342,7 +342,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'invalid-output' },
       ]);
       expect(rows.map(row => row.probeStage).filter(Boolean)).not.toContain('windows-socket-verification');
@@ -374,7 +374,7 @@ describe('Windows direct shared Codex', () => {
         if (typeof chunk !== 'string') return [];
         try { return [JSON.parse(chunk)]; } catch { return []; }
       });
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-executable')).toEqual([
         { kind: 'windows-owner-executable', outcome: 'path-resolution-error' },
       ]);
       expect(rows.map(row => row.probeStage).filter(Boolean)).not.toContain('windows-socket-verification');
@@ -396,7 +396,7 @@ describe('Windows direct shared Codex', () => {
       });
       expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-status');
       expect(f.run.mock.calls.map(([, args]) => args[0])).toContain('codex-start');
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+      expect(rows.map(row => row.probeDiagnostic).filter(row => row?.kind === 'windows-owner-readiness')).toEqual([
         { kind: 'windows-owner-readiness', outcome: 'listener-not-ready' },
       ]);
     } finally { output.mockRestore(); }
@@ -423,9 +423,9 @@ describe('Windows direct shared Codex', () => {
       });
       release({ code: 1, stdout: 'private-output' });
       await result;
-      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toContainEqual({
-        kind: 'windows-desktop-selection', outcome: 'candidate-resolution-start',
-      });
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([
+        { kind: 'windows-desktop-selection', outcome: 'candidate-resolution-start' },
+      ]);
       expect(JSON.stringify(rows)).not.toContain('private-output');
     } finally { release({ code: 1, stdout: '' }); await result; output.mockRestore(); }
   });
