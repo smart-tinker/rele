@@ -16,6 +16,8 @@ import { codexEnvironment, environmentValue, resolveCodexLaunch, type CodexLaunc
 
 const windowsOwnerExecutableOutcomes = ['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version', 'path-resolution-error', 'path-mismatch', 'other'] as const;
 type WindowsOwnerExecutableOutcome = typeof windowsOwnerExecutableOutcomes[number];
+const windowsNativeStartPhases = ['validation', 'profile', 'lock', 'existing-owner', 'prepare', 'register', 'task-run', 'receipt-wait'] as const;
+const windowsNativeStartReasons = ['uncertain', 'busy', 'clients-open', 'unsupported-diagnostics'] as const;
 
 export class SharedCodexError extends Error {
   constructor(message: string, readonly code: string, readonly diagnosticOutcome?: WindowsOwnerExecutableOutcome) { super(message); this.name = 'SharedCodexError'; }
@@ -29,13 +31,15 @@ function versionCheckOutcome(code: number | null, version: string | undefined): 
   return version && codexVersionToken.test(version) ? 'unsupported-version' : 'invalid-output';
 }
 type WindowsSharedProbeStage =
-  | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
+  | 'windows-profile-resolution' | 'windows-installation' | 'windows-owner-status' | 'windows-desktop-discovery' | 'windows-desktop-selection'
   | 'windows-package-preparation' | 'windows-package-verification' | 'windows-version-command'
   | 'windows-owner-start' | 'windows-owner-receipt' | 'windows-owner-executable' | 'windows-socket-verification';
 function reportWindowsSharedProbeStage(env: NodeJS.ProcessEnv, probeStage: WindowsSharedProbeStage): void {
   if (environmentValue(env, 'RELE_CI_SHARED_DIAGNOSTICS') === '1') process.stdout.write(JSON.stringify({ probeStage }) + '\n');
 }
 type WindowsSharedProbeDiagnostic =
+  | { kind: 'windows-native-start'; phase: typeof windowsNativeStartPhases[number]; reason: typeof windowsNativeStartReasons[number] }
+  | { kind: 'windows-owner-start'; outcome: 'timeout' | 'output-limit' | 'spawn-error' | 'nonzero-exit' | 'exit-unconfirmed' | 'invalid-receipt' | 'other' }
   | { kind: 'windows-owner-status'; outcome: 'command-failed' }
   | { kind: 'windows-owner-readiness'; outcome: 'listener-not-ready' }
   | { kind: 'windows-owner-executable'; outcome: WindowsOwnerExecutableOutcome };
@@ -445,6 +449,7 @@ async function verifyWindowsCodexSocket(receipt: WindowsCodexReceipt, timeoutMs:
 
 /** The installed owner task survives gateway restarts; Desktop connects directly to native Codex. */
 export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, options: SharedCodexOptions = {}, installationDirectory = fileURLToPath(new URL('../../', import.meta.url))): Promise<CodexConnectionTarget> {
+  reportWindowsSharedProbeStage(options.env ?? process.env, 'windows-profile-resolution');
   if (target.transport !== 'shared' || target.endpoint) throw new SharedCodexError('Выберите общий Codex без ручного endpoint.', 'invalid-shared-target');
   const env = codexEnvironment(target.codexHome, options.env ?? process.env);
   const home = effectiveSharedCodexHome(env);
@@ -569,12 +574,33 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       }
     }
     if (path.basename(executable).toLowerCase() !== 'codex.exe') throw new SharedCodexError('Общему Windows Codex нужен штатный codex.exe из установленного Desktop.', 'shared-cli-unverified');
-    const deadline = Date.now() + timeoutMs;
+    // The start command can wait for the lock and two sequential 15s owner transitions.
+    const ownerStartTimeoutMs = 50_000;
     reportWindowsSharedProbeStage(env, 'windows-owner-start');
     const result = await run(path.join(installationDirectory, 'Rele.exe'), ['codex-start', '--quiet', '--codex-executable', executable, '--codex-home', home,
-      '--preserve-active'], timeoutMs, env);
+      '--preserve-active'], ownerStartTimeoutMs, env).catch(error => {
+      const outcome = error instanceof SharedCodexError && ['timeout', 'output-limit', 'spawn-error'].includes(error.diagnosticOutcome ?? '')
+        ? error.diagnosticOutcome as 'timeout' | 'output-limit' | 'spawn-error' : 'other';
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-receipt');
-    const receipt = await validateReceipt(result, executable);
+    if (result.code !== 0) {
+      reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: result.code === null ? 'exit-unconfirmed' : 'nonzero-exit' });
+      if (result.code === 1 && result.stdout.length <= 1024) {
+        try {
+          const failure = JSON.parse(result.stdout);
+          const phase = windowsNativeStartPhases.find(value => value === failure?.startPhase);
+          const reason = windowsNativeStartReasons.find(value => value === failure?.reasonCode);
+          if (phase && reason && failure.status === (reason === 'uncertain' ? 'uncertain' : 'refused'))
+            reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-native-start', phase, reason });
+        } catch { /* Unrecognized output is not diagnostic evidence. */ }
+      }
+    }
+    const receipt = await validateReceipt(result, executable).catch(error => {
+      if (result.code === 0) reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-start', outcome: 'invalid-receipt' });
+      throw error;
+    });
     reportWindowsSharedProbeStage(env, 'windows-owner-executable');
     let ownerExecutableOutcome: WindowsOwnerExecutableOutcome = 'other';
     try {
@@ -592,6 +618,7 @@ export async function ensureWindowsSharedCodex(target: CodexConnectionTarget, op
       reportWindowsSharedProbeDiagnostic(env, { kind: 'windows-owner-executable', outcome: reportedOutcome });
       throw error;
     }
+    const deadline = Date.now() + timeoutMs;
     reportWindowsSharedProbeStage(env, 'windows-socket-verification');
     for (;;) {
       try {

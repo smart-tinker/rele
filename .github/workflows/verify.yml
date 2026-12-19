@@ -55,6 +55,7 @@ jobs:
         shell: pwsh
         env:
           SWEEP_SHARD: ${{ matrix.shard }}
+          RELE_CI_SHARED_DIAGNOSTICS: '1'
         run: ./scripts/windows/ci-standard-user-canary.ps1 -RunGates -Phase Shared -SharedShard ([int]$env:SWEEP_SHARD)
 
   verify:

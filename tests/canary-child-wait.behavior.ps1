@@ -25,7 +25,8 @@ function Invoke-WaitScenario {
         [object[]]$Timeline = @(),
         [int]$CallLimit = 250,
         [switch]$EmitDuringLastWait,
-        [switch]$ReserveInstaller
+        [switch]$ReserveInstaller,
+        [int]$ExitCode = 0
     )
     if ($Lines.Count -gt 0) { [IO.File]::WriteAllLines($outputPath, $Lines, [Text.Encoding]::ASCII) }
     else { [IO.File]::WriteAllText($outputPath, '') }
@@ -33,6 +34,7 @@ function Invoke-WaitScenario {
         outputPath = $outputPath; linesDuringWait = $LinesDuringWait; emitDuringLastWait = [bool]$EmitDuringLastWait; emitted = $false; firstObservedAt = $null;
         timeline = @($Timeline); timelineIndex = 0; callLimit = $CallLimit }
     $process = New-Object PSObject
+    Add-Member -InputObject $process -MemberType NoteProperty -Name ExitCode -Value $ExitCode
     $hasExited = { return [bool]$state.exited }.GetNewClosure()
     Add-Member -InputObject $process -MemberType ScriptProperty -Name HasExited -Value $hasExited
     $utcNow = {
@@ -67,6 +69,61 @@ function Invoke-WaitScenario {
     return [pscustomobject]@{ result = $result; now = $state.now; calls = $state.calls; emitted = $state.emitted; observedAt = $state.firstObservedAt }
 }
 try {
+    $receiptPath = Join-Path $root 'shared-receipt.json'
+    $shared = Invoke-WaitScenario -Start ([DateTime]::UtcNow) -GateStartedAt ([DateTime]::UtcNow) -Deadline ([DateTime]::UtcNow.AddMinutes(1)) -ExitAt ([DateTime]::UtcNow.AddSeconds(1)) -Lines @() -ExitCode 7
+    Assert-True ($shared.result.exitOutcome -ceq 'nonzero') 'A shared child nonzero exit must be distinguishable from a timeout.'
+    $missing = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($missing.outcome -ceq 'missing') 'An absent shared receipt must be reported.'
+    [IO.File]::WriteAllText($receiptPath, '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","selfElevated":false,"result":"failed","stage":"shared-0.163.0","sharedProbeExitCode":7,"sharedProbeReportPresent":false,"private":"not-for-output"}')
+    $failed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0')
+    Assert-True ($failed.outcome -ceq 'valid' -and $failed.result -ceq 'failed') 'A valid failed shared receipt must be distinguishable.'
+    Assert-True ($failed.stage -ceq 'shared-0.163.0' -and $failed.probeExit -ceq 'nonzero' -and $failed.reportPresent -eq $false) 'A verified receipt must retain only bounded probe evidence.'
+    Assert-True (($failed | ConvertTo-Json -Compress) -notmatch 'not-for-output|synthetic-nonce|synthetic-sid') 'Shared evidence must not disclose receipt identity or raw data.'
+    $versioned = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0')
+    Assert-True ($versioned.reportVersion -ceq '0.163.0') 'A verified shared receipt must select its assigned versioned report.'
+    $foreignVersion = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0-alpha.11')
+    Assert-True ($null -eq $foreignVersion.reportVersion) 'A receipt from another shard must not select a report.'
+    $row = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+
+    $identityJson = '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","selfElevated":false,"result":"failed","stage":"complete"}'
+    $identityFields = @{ nonce = 'synthetic-nonce'; sid = 'synthetic-sid'; phase = 'Shared' }
+    foreach ($field in @('nonce', 'sid', 'phase')) {
+        $expectedIdentity = $identityFields[$field]
+        $missingIdentity = ConvertFrom-Json -InputObject $identityJson
+        $missingIdentity.PSObject.Properties.Remove($field)
+        $wrongTypeIdentity = ConvertFrom-Json -InputObject $identityJson
+        $wrongTypeIdentity.$field = @($expectedIdentity)
+        $caseMismatchIdentity = ConvertFrom-Json -InputObject $identityJson
+        $caseMismatchIdentity.$field = $expectedIdentity.ToUpperInvariant()
+        foreach ($candidate in @($missingIdentity, $wrongTypeIdentity, $caseMismatchIdentity)) {
+            $candidate | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath
+            $accepted = $null
+            $identityEvidence = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -Receipt ([ref]$accepted)
+            Assert-True ($identityEvidence.outcome -ceq 'invalid' -and $null -eq $accepted) 'Each Shared identity field must be a present, exact-case JSON string.'
+        }
+    }
+    foreach ($case in @(
+        @{ result = 'passed'; stage = 'shared-0.163.0'; outcome = 'invalid' },
+        @{ result = 'passed'; stage = 'shared-0.163.0-alpha.11'; outcome = 'invalid' },
+        @{ result = 'failed'; stage = 'shared-0.163.0-alpha.11'; outcome = 'invalid' },
+        @{ result = 'passed'; stage = 'complete'; outcome = 'valid' },
+        @{ result = 'failed'; stage = 'token'; outcome = 'valid' }
+    )) {
+        $row.result = $case.result; $row.stage = $case.stage
+        $row | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath
+        $accepted = $null
+        $evidence = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -Receipt ([ref]$accepted) -AllowedVersions @('0.163.0')
+        Assert-True ($evidence.outcome -ceq $case.outcome) 'Shared receipt stage must agree with the assigned shard and result.'
+        Assert-True (($null -ne $accepted) -eq ($case.outcome -ceq 'valid')) 'The parent must not receive an invalid shared receipt.'
+    }
+    $invalid = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'wrong' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($invalid.outcome -ceq 'invalid' -and $invalid.result -ceq 'unknown') 'A foreign shared receipt must not be accepted.'
+    $unconfirmed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $false
+    Assert-True ($unconfirmed.outcome -ceq 'unconfirmed' -and $unconfirmed.result -ceq 'unknown') 'A receipt before exit must not be trusted.'
+    [IO.File]::WriteAllText($receiptPath, '{invalid')
+    $malformed = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true
+    Assert-True ($malformed.outcome -ceq 'invalid') 'Malformed shared receipts must remain invalid.'
+
     $gateStartedAt = [DateTime]::Parse('2026-01-01T00:00:00Z').ToUniversalTime()
     $deadline = $gateStartedAt.AddMinutes(170)
 
@@ -114,7 +171,7 @@ try {
     $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
-    Assert-True ($versions.Count -eq 19) 'The full-sweep scenario must preserve all 19 canonical versions.'
+    Assert-True ($versions.Count -eq 20) 'The full-sweep scenario must preserve all 20 canonical versions.'
 
     $gateBudgetMatch = [regex]::Match($canarySource, '\$gatesDeadline\s*=\s*\$gatesStartedAt\.AddMinutes\(\$\(if\s*\(\$Phase\s*-eq\s*''Shared''\)\s*\{\s*60\s*\}\s*else\s*\{\s*(?<minutes>\d+)\s*\}\s*\)\s*\)')
     if (-not $gateBudgetMatch.Success) { throw 'Cannot read the shared installer gate deadline.' }

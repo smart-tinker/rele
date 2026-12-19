@@ -97,6 +97,18 @@ async function windowsFixture() {
 }
 
 describe('Windows direct shared Codex', () => {
+  it('marks early profile resolution failure without exposing the profile', async () => {
+    const f = await fixture(), privateProfile = 'private-relative-profile';
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex({ ...f.target, codexHome: privateProfile }, f.options, f.home)).rejects.toThrow();
+      const emitted = output.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(emitted).toBe('{"probeStage":"windows-profile-resolution"}\n');
+      expect(emitted).not.toContain(privateProfile);
+    } finally { output.mockRestore(); }
+  });
+
   it('reports bounded stages while resolving the installed Desktop owner', async () => {
     const f = await windowsFixture();
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
@@ -108,7 +120,7 @@ describe('Windows direct shared Codex', () => {
         try { return [JSON.parse(chunk).probeStage]; } catch { return []; }
       });
       expect(stages).toEqual([
-        'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
+        'windows-profile-resolution', 'windows-installation', 'windows-owner-status', 'windows-desktop-discovery', 'windows-desktop-selection',
         'windows-package-preparation', 'windows-package-verification', 'windows-owner-start',
         'windows-owner-receipt', 'windows-owner-executable', 'windows-socket-verification',
       ]);
@@ -130,6 +142,55 @@ describe('Windows direct shared Codex', () => {
         { kind: 'windows-owner-status', outcome: 'command-failed' },
       ]);
       expect(JSON.stringify(rows)).not.toContain(privateMarker);
+    } finally { output.mockRestore(); }
+  });
+
+  it.each(['timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'] as const)(
+    'reports only the bounded owner-start outcome %s', async outcome => {
+      const f = await windowsFixture(), privateMarker = 'private-owner-start-output';
+      Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+      const original = f.run.getMockImplementation()!;
+      f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+        if (args[0] !== 'codex-start') return original(command, args, timeoutMs, env);
+        if (outcome === 'timeout' || outcome === 'output-limit' || outcome === 'spawn-error') {
+          throw new SharedCodexError(privateMarker, outcome === 'spawn-error' ? 'shared-cli-unavailable' : 'shared-daemon-unavailable', outcome);
+        }
+        if (outcome === 'other') throw new Error(privateMarker);
+        return { code: outcome === 'nonzero-exit' ? 17 : outcome === 'exit-unconfirmed' ? null : 0,
+          stdout: outcome === 'invalid-receipt' ? privateMarker : '{}' };
+      });
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+        const rows = output.mock.calls.flatMap(([chunk]) => {
+          if (typeof chunk !== 'string') return [];
+          try { return [JSON.parse(chunk)]; } catch { return []; }
+        });
+        expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toEqual([{ kind: 'windows-owner-start', outcome }]);
+        expect(JSON.stringify(rows)).not.toContain(privateMarker);
+      } finally { output.mockRestore(); }
+    });
+
+  it.each([
+    [{ status: 'uncertain', reasonCode: 'uncertain', startPhase: 'receipt-wait', path: 'private/path' }, true],
+    [{ status: 'refused', reasonCode: 'uncertain', startPhase: 'receipt-wait' }, false],
+    [{ status: 'uncertain', reasonCode: 'uncertain', startPhase: 'private' }, false],
+    [{ status: 'uncertain', reasonCode: 'private', startPhase: 'lock' }, false],
+  ])('projects only a recognized native start failure %j', async (failure, accepted) => {
+    const f = await windowsFixture(), original = f.run.getMockImplementation()!;
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    f.run.mockImplementation(async (command, args, ms, env) => args[0] === 'codex-start'
+      ? { code: 1, stdout: JSON.stringify(failure) } : original(command, args, ms, env));
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toThrow();
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      }).map(row => row.probeDiagnostic).filter(Boolean);
+      expect(rows.filter(row => row.kind === 'windows-native-start')).toEqual(accepted
+        ? [{ kind: 'windows-native-start', phase: 'receipt-wait', reason: 'uncertain' }] : []);
+      expect(JSON.stringify(rows)).not.toContain('private');
     } finally { output.mockRestore(); }
   });
 
@@ -508,11 +569,32 @@ describe('Windows direct shared Codex', () => {
     expect(f.run.mock.calls.find(([, args]) => args[0] === 'codex-start')?.[1]).toContain(f.executable);
   });
 
+  it('allows a bounded slow Windows owner start but rejects a foreign receipt', async () => {
+    const f = await windowsFixture();
+    const original = f.run.getMockImplementation()!;
+    const now = Date.now.bind(Date);
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+    f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+      if (args[0] === 'codex-start') {
+        if (timeoutMs < 16_000) throw new SharedCodexError('synthetic timeout', 'shared-daemon-unavailable', 'timeout');
+        elapsed = 16_000;
+      }
+      return original(command, args, timeoutMs, env);
+    });
+    try {
+      expect(await ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).toMatchObject({ endpoint: f.receipt.endpoint });
+      expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start').map(([, , ms]) => ms)).toEqual([50_000]);
+      f.receipt.ownerSid = 'S-1-5-21-2002';
+      await expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).rejects.toMatchObject({ code: 'shared-daemon-invalid' });
+    } finally { clock.mockRestore(); }
+  });
+
   it('starts only the installed owner with the verified Desktop snapshot and no adapter', async () => {
     const f = await windowsFixture(), before = structuredClone(f.target);
     expect(await ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory)).toEqual({ ...f.target, transport: 'websocket', executable: f.receipt.executable, endpoint: f.receipt.endpoint });
     expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start')).toEqual([[path.join(f.installationDirectory, 'Rele.exe'),
-      ['codex-start', '--quiet', '--codex-executable', f.receipt.executable, '--codex-home', f.home, '--preserve-active'], 15_000,
+      ['codex-start', '--quiet', '--codex-executable', f.receipt.executable, '--codex-home', f.home, '--preserve-active'], 50_000,
       expect.objectContaining({ CODEX_HOME: f.home, RELE_TEST_MARKER: 'preserved' })]]);
     expect(f.calls).toEqual(['initialize', 'initialized', 'server/diagnostics']);
     expect((await readdir(f.env.RELE_DATA_DIR)).sort()).toEqual(['codex-desktop-packages', 'codex-websocket-owners']);
@@ -559,6 +641,38 @@ describe('Windows direct shared Codex', () => {
     expect(f.run.mock.calls.find(([, args]) => args[0] === 'codex-start')?.[1]).toContain(home);
   });
 
+  it('waits for the socket after a slow confirmed owner start', async () => {
+    const f = await windowsFixture(), oldServer = f.server;
+    const port = (oldServer.address() as AddressInfo).port;
+    const original = f.run.getMockImplementation()!, now = Date.now.bind(Date);
+    let elapsed = 0, reopened: Promise<void> | undefined;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
+    f.run.mockImplementation(async (command, args, timeoutMs, env) => {
+      if (args[0] === 'codex-start') {
+        elapsed = 16_000;
+        await new Promise<void>(resolve => oldServer.close(() => resolve()));
+        reopened = new Promise<void>((resolve, reject) => {
+          setTimeout(() => {
+            const server = new WebSocketServer({ host: '127.0.0.1', port }); servers.push(server);
+            server.on('connection', socket => socket.on('message', raw => {
+              const message = JSON.parse(raw.toString()); f.calls.push(message.method);
+              if (message.method === 'initialize') socket.send(JSON.stringify({ id: message.id, result: f.runtime }));
+              if (message.method === 'server/diagnostics') socket.send(JSON.stringify({ id: message.id, result: f.diagnostics }));
+            }));
+            server.once('listening', resolve); server.once('error', reject);
+          }, 30);
+        });
+      }
+      return original(command, args, timeoutMs, env);
+    });
+    try {
+      expect(await ensureWindowsSharedCodex(f.target, { ...f.options, timeoutMs: 4_000 }, f.installationDirectory))
+        .toMatchObject({ endpoint: f.receipt.endpoint });
+      expect(f.run.mock.calls.filter(([, args]) => args[0] === 'codex-start')).toHaveLength(1);
+      expect(f.calls).toEqual(['initialize', 'initialized', 'server/diagnostics']);
+    } finally { clock.mockRestore(); await reopened; }
+  });
+
   it('bounds listener startup without starting a second owner or sending any model request', async () => {
     const f = await windowsFixture();
     const server = servers.at(-1)!;
@@ -599,7 +713,7 @@ describe('Windows direct shared Codex', () => {
     expect(f.run.mock.calls.find(([, args]) => args[0] === 'codex-start')?.[1]).toContain(f.receipt.executable);
   });
 
-  it.each(['0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5'])('automatically chooses supported %s while ignoring a newer unsupported installation', async version => {
+  it.each(['0.165.0-alpha.1.2', '0.166.0-alpha.5.1', '0.169.0-alpha.11.1', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.177.0-alpha.2.1', '0.177.1', '0.177.3', '0.177.4', '0.178.0-alpha.5', '0.179.0-alpha.5.1'])('automatically chooses supported %s while ignoring a newer unsupported installation', async version => {
     const f = await windowsFixture(), newer = await desktopFixture(path.join(f.home, 'newer')), unsupported = await desktopFixture(path.join(f.home, 'unsupported'));
     f.discovery.installations.length = 0;
     f.discovery.installations.unshift(
