@@ -612,6 +612,72 @@ test('shared protocol completion wait fits within its driver response budget', a
  assert.ok(/ENGINE_WAIT_READ_TIMEOUT_SECONDS = 120/u.test(harness),'keep the harness listening beyond its turn wait');
  assert.ok(/timeout = ENGINE_CANCEL_READ_TIMEOUT_SECONDS if action == 'cancel' else ENGINE_WAIT_READ_TIMEOUT_SECONDS if action == 'wait' else ENGINE_READ_TIMEOUT_SECONDS/u.test(harness));
 });
+test('Windows canary accepts only exact string identity fields from each receipt', async t => {
+ const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
+ const checkFor=message=>{
+  const marker="throw '" + message + "'";
+  const at=canary.indexOf(marker);
+  assert.ok(at>=0,'keep the production check for '+message);
+  const start=canary.lastIndexOf('if (',at),end=canary.indexOf('}',at);
+  assert.ok(start>=0&&end>at,'keep the complete production check for '+message);
+  return canary.slice(start,end+1).trim();
+ };
+ const checks={
+  parent:checkFor('Standard-user fixture identity mismatch.'),
+  interactive:checkFor('Invalid InteractiveToken canary receipt.'),
+ };
+ const nonce='Synthetic-Nonce-AbC-123',sid='S-1-5-21-111-222-333-1001';
+ const valid={
+  parent:{nonce,sid,phase:'Installer',runGates:true},
+  interactive:{nonce,sid,elevated:false,sessionId:4242},
+ };
+ const cases=[],copy=value=>JSON.parse(JSON.stringify(value));
+ for(const [kind,fields] of [['parent',['nonce','sid','phase']],['interactive',['nonce','sid']]]){
+  cases.push({kind,record:copy(valid[kind]),markerSession:4242,accepted:true});
+  for(const field of fields){
+   const missing=copy(valid[kind]);delete missing[field];
+   cases.push({kind,record:missing,markerSession:4242,accepted:false});
+   const wrongType=copy(valid[kind]);wrongType[field]=[wrongType[field]];
+   cases.push({kind,record:wrongType,markerSession:4242,accepted:false});
+   const mismatch=copy(valid[kind]);
+   mismatch[field]=field==='sid'?'s'+sid.slice(1):field==='phase'?mismatch[field].toLowerCase():mismatch[field].toUpperCase();
+   cases.push({kind,record:mismatch,markerSession:4242,accepted:false});
+  }
+ }
+ for(const [field,value] of [['elevated',true],['elevated','false'],['sessionId',4243],['sessionId','4242']]){
+  const record=copy(valid.interactive);record[field]=value;
+  cases.push({kind:'interactive',record,markerSession:4242,accepted:false});
+ }
+ cases.push({kind:'interactive',record:copy(valid.interactive),markerSession:'4242',accepted:false});
+ if(process.platform!=='win32') { t.skip('execute the production receipt checks with synthetic inputs on Windows'); return; }
+ const payload=JSON.stringify(cases).replaceAll("'","''");
+ const script=[
+  "$ErrorActionPreference = 'Stop'",
+  "$fixtureCases = ConvertFrom-Json -InputObject '" + payload + "'",
+  '$results = @()',
+  'foreach ($case in $fixtureCases) {',
+  " $Nonce = 'Synthetic-Nonce-AbC-123'; $sid = 'S-1-5-21-111-222-333-1001'",
+  " $Phase = 'Installer'",
+  ' $RunGates = [System.Management.Automation.SwitchParameter]$true',
+  ' $marker = $case.record; $receipt = $case.record',
+  ' $marker | Add-Member -NotePropertyName rdpSessionId -NotePropertyValue $case.markerSession -Force',
+  ' $accepted = $false',
+  ' try {',
+  '  if ($case.kind -eq "parent") { ' + checks.parent + ' }',
+  '  elseif ($case.kind -eq "interactive") { ' + checks.interactive + ' }',
+  "  else { throw 'Unknown synthetic check.' }",
+  '  $accepted = $true',
+  ' } catch { $accepted = $false }',
+  ' $results += [bool]$accepted',
+  '}',
+  'ConvertTo-Json -InputObject @($results) -Compress',
+ ].filter(Boolean).join('\n');
+ const {spawnSync}=await import('node:child_process');
+ const run=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000});
+ assert.equal(run.status,0,run.stderr);
+ assert.deepEqual(JSON.parse(run.stdout.trim()),cases.map(testCase=>testCase.accepted));
+});
+
 test('Windows canary failure keeps child progress when shared report is absent', async t=>{
  const canary=(await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8')).replace(/\r\n/gu,'\n');
  const blockStart=canary.indexOf("        if ($RunGates -and $result.result -ne 'passed') {");
@@ -1063,6 +1129,15 @@ test('Windows installer receipt validation requires exact string identity', asyn
   await writeFile(path.join(rootDir,'wrong-phase.json'),JSON.stringify({
    nonce:'PRIVATE_EXPECTED_NONCE',sid:'PRIVATE_EXPECTED_SID',phase:'installer',result:'passed'
   }),'utf8');
+  await writeFile(path.join(rootDir,'missing-nonce.json'),JSON.stringify({
+   sid:'PRIVATE_EXPECTED_SID',phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'missing-sid.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',phase:'Installer',result:'passed'
+  }),'utf8');
+  await writeFile(path.join(rootDir,'missing-phase.json'),JSON.stringify({
+   nonce:'PRIVATE_EXPECTED_NONCE',sid:'PRIVATE_EXPECTED_SID',result:'passed'
+  }),'utf8');
   await writeFile(path.join(rootDir,'nonstr-nonce.json'),JSON.stringify({
    nonce:123,sid:'PRIVATE_EXPECTED_SID',phase:'Installer',result:'passed'
   }),'utf8');
@@ -1089,6 +1164,9 @@ test('Windows installer receipt validation requires exact string identity', asyn
    " (Get-Outcome 'wrong-nonce.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
    " (Get-Outcome 'wrong-sid.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
    " (Get-Outcome 'wrong-phase.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'missing-nonce.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'missing-sid.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
+   " (Get-Outcome 'missing-phase.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
    " (Get-Outcome 'nonstr-nonce.json' '123' 'PRIVATE_EXPECTED_SID'),",
    " (Get-Outcome 'nonstr-sid.json' 'PRIVATE_EXPECTED_NONCE' '123'),",
    " (Get-Outcome 'nonstr-phase.json' 'PRIVATE_EXPECTED_NONCE' 'PRIVATE_EXPECTED_SID'),",
@@ -1103,7 +1181,7 @@ test('Windows installer receipt validation requires exact string identity', asyn
   assert.equal(run.status,0,'receipt fixture command should complete without printing receipt data');
   let outcomes;
   try { outcomes=JSON.parse(run.stdout.trim()); } catch { assert.fail('receipt fixture command must return bounded outcomes'); }
-  const expected=['missing','invalid','invalid','invalid','invalid','invalid','invalid','invalid','verified'];
+  const expected=['missing','invalid','invalid','invalid','invalid','invalid','invalid','invalid','invalid','invalid','invalid','verified'];
   assert.ok(Array.isArray(outcomes)&&JSON.stringify(outcomes)===JSON.stringify(expected),
    'receipt identity cases must return only the expected bounded outcomes');
   assert.ok(!/PRIVATE_|S-1-|nonce|sid|phase|installer|complete|stage/u.test(run.stdout+run.stderr),

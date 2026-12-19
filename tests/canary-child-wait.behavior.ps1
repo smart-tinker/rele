@@ -84,6 +84,24 @@ try {
     $foreignVersion = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -AllowedVersions @('0.163.0-alpha.11')
     Assert-True ($null -eq $foreignVersion.reportVersion) 'A receipt from another shard must not select a report.'
     $row = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+
+    $identityJson = '{"nonce":"synthetic-nonce","sid":"synthetic-sid","phase":"Shared","selfElevated":false,"result":"failed","stage":"complete"}'
+    $identityFields = @{ nonce = 'synthetic-nonce'; sid = 'synthetic-sid'; phase = 'Shared' }
+    foreach ($field in @('nonce', 'sid', 'phase')) {
+        $expectedIdentity = $identityFields[$field]
+        $missingIdentity = ConvertFrom-Json -InputObject $identityJson
+        $missingIdentity.PSObject.Properties.Remove($field)
+        $wrongTypeIdentity = ConvertFrom-Json -InputObject $identityJson
+        $wrongTypeIdentity.$field = @($expectedIdentity)
+        $caseMismatchIdentity = ConvertFrom-Json -InputObject $identityJson
+        $caseMismatchIdentity.$field = $expectedIdentity.ToUpperInvariant()
+        foreach ($candidate in @($missingIdentity, $wrongTypeIdentity, $caseMismatchIdentity)) {
+            $candidate | ConvertTo-Json -Compress | Set-Content -LiteralPath $receiptPath
+            $accepted = $null
+            $identityEvidence = Get-CanarySharedReceiptEvidence -Path $receiptPath -Nonce 'synthetic-nonce' -Sid 'synthetic-sid' -Completed $true -Receipt ([ref]$accepted)
+            Assert-True ($identityEvidence.outcome -ceq 'invalid' -and $null -eq $accepted) 'Each Shared identity field must be a present, exact-case JSON string.'
+        }
+    }
     foreach ($case in @(
         @{ result = 'passed'; stage = 'shared-0.163.0'; outcome = 'invalid' },
         @{ result = 'passed'; stage = 'shared-0.163.0-alpha.11'; outcome = 'invalid' },
