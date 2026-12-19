@@ -402,6 +402,34 @@ describe('Windows direct shared Codex', () => {
     } finally { output.mockRestore(); }
   });
 
+  it('reports the selection boundary before a candidate resolution can exit', async () => {
+    const f = await windowsFixture();
+    Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
+    let entered!: () => void, release!: (value: { code: number; stdout: string }) => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<{ code: number; stdout: string }>(resolve => { release = resolve; });
+    f.run.mockImplementation(async (_command, args) => {
+      if (args.at(-1) === '--version') { entered(); return pending; }
+      return { code: 0, stdout: JSON.stringify({ status: 'notRunning' }) };
+    });
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const result = expect(ensureWindowsSharedCodex(f.target, f.options, f.installationDirectory))
+      .rejects.toMatchObject({ code: 'shared-cli-unavailable' });
+    try {
+      await started;
+      const rows = output.mock.calls.flatMap(([chunk]) => {
+        if (typeof chunk !== 'string') return [];
+        try { return [JSON.parse(chunk)]; } catch { return []; }
+      });
+      release({ code: 1, stdout: 'private-output' });
+      await result;
+      expect(rows.map(row => row.probeDiagnostic).filter(Boolean)).toContainEqual({
+        kind: 'windows-desktop-selection', outcome: 'candidate-resolution-start',
+      });
+      expect(JSON.stringify(rows)).not.toContain('private-output');
+    } finally { release({ code: 1, stdout: '' }); await result; output.mockRestore(); }
+  });
+
   it('reports bounded Desktop discovery before exact-version filtering on a CI bootstrap failure', async () => {
     const f = await windowsFixture(), privateMarker = 'private-codex-ci-diagnostic';
     Object.assign(f.env, { RELE_CI_SHARED_DIAGNOSTICS: '1' });
