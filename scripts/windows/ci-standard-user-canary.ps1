@@ -104,7 +104,10 @@ function Remove-FixtureProfile([string]$Sid, [hashtable]$Facts) {
 if ($Mode -eq 'Child') {
     $marker = Get-Content -LiteralPath (Join-Path $FixtureRoot 'parent.json') -Raw | ConvertFrom-Json
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    if ($marker.nonce -ne $Nonce -or $marker.sid -ne $sid -or $marker.phase -ne $Phase -or [bool]$marker.runGates -ne $RunGates.IsPresent -or ($Phase -eq 'Shared' -and -not $RunGates)) { throw 'Standard-user fixture identity mismatch.' }
+    if ($marker.nonce -isnot [string] -or $marker.nonce -cne $Nonce -or
+        $marker.sid -isnot [string] -or $marker.sid -cne $sid -or
+        $marker.phase -isnot [string] -or $marker.phase -cne $Phase -or
+        [bool]$marker.runGates -ne $RunGates.IsPresent -or ($Phase -eq 'Shared' -and -not $RunGates)) { throw 'Standard-user fixture identity mismatch.' }
     $profile = [Environment]::GetFolderPath('UserProfile')
     $system = [Environment]::GetFolderPath('System'); $windows = [IO.Directory]::GetParent($system).FullName
     foreach ($entry in @(Get-ChildItem Env:)) { Remove-Item -LiteralPath ('Env:' + $entry.Name) }
