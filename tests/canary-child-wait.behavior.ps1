@@ -171,7 +171,7 @@ try {
     $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
-    Assert-True ($versions.Count -eq 19) 'The full-sweep scenario must preserve all 19 canonical versions.'
+    Assert-True ($versions.Count -eq 20) 'The full-sweep scenario must preserve all 20 canonical versions.'
 
     $gateBudgetMatch = [regex]::Match($canarySource, '\$gatesDeadline\s*=\s*\$gatesStartedAt\.AddMinutes\(\$\(if\s*\(\$Phase\s*-eq\s*''Shared''\)\s*\{\s*60\s*\}\s*else\s*\{\s*(?<minutes>\d+)\s*\}\s*\)\s*\)')
     if (-not $gateBudgetMatch.Success) { throw 'Cannot read the shared installer gate deadline.' }
