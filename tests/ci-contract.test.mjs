@@ -805,7 +805,7 @@ test('Windows codex-start reports only the bounded validation phase on failure',
  } finally { await rm(root,{recursive:true,force:true}); }
 });
 
-test('Windows deferred install registers a disabled task without touching data', async t => {
+test('Windows deferred install leaves stored data unchanged', async t => {
  if(process.platform!=='win32') { t.skip('runs against Task Scheduler on Windows'); return; }
  const {spawnSync}=await import('node:child_process');
  const {findCSharpCompiler}=await import('../scripts/build-process-host.mjs');
@@ -851,7 +851,8 @@ test('Windows deferred install registers a disabled task without touching data',
   });
   assert.equal(inspected.status,0,inspected.stderr||'Could not inspect the deferred task');
   assert.deepEqual(JSON.parse(inspected.stdout.trim()),{enabled:false,instances:0});
-  assert.deepEqual(await readdir(data),['preserve.marker']);
+  assert.deepEqual((await readdir(data)).sort(),['codex-websocket-owners','preserve.marker']);
+  assert.deepEqual(await readdir(path.join(data,'codex-websocket-owners')),[]);
   assert.equal(await readFile(marker,'utf8'),'unchanged\n');
   await assert.rejects(readFile(path.join(data,'instance.json')),error=>error.code==='ENOENT');
  } finally {
