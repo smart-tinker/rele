@@ -819,7 +819,8 @@ test('Windows deferred install registers a disabled task without touching data',
   "$service=New-Object -ComObject 'Schedule.Service';$service.Connect()",
   "$task=$service.GetFolder('\\').GetTask($env:RELE_TEST_TASK);$definition=$task.Definition",
   "$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$action=$definition.Actions.Item(1)",
-  "if($definition.Principal.UserId -cne $current -or $definition.Actions.Count -ne 1 -or $action.Path -ine $env:RELE_TEST_EXE -or $action.Arguments -cne 'serve'){throw 'Unexpected deferred task'}",
+  "function Test-TaskOwner($user){try{$sid=[string]$user;if($sid -match '^S-1-'){$sid=([Security.Principal.SecurityIdentifier]::new($sid)).Value}else{$sid=([Security.Principal.NTAccount]::new($sid)).Translate([Security.Principal.SecurityIdentifier]).Value};return $sid -ceq $current}catch{return $false}}",
+  "if(-not (Test-TaskOwner $definition.Principal.UserId) -or $definition.Actions.Count -ne 1 -or -not [string]::Equals([IO.Path]::GetFullPath($action.Path),[IO.Path]::GetFullPath($env:RELE_TEST_EXE),[StringComparison]::OrdinalIgnoreCase) -or $action.Arguments -cne 'serve'){throw 'Unexpected deferred task'}",
   "[pscustomobject]@{enabled=[bool]$task.Enabled;instances=[int]$task.GetInstances(0).Count}|ConvertTo-Json -Compress"
  ].join(';');
  const cleanupScript=[
@@ -828,7 +829,8 @@ test('Windows deferred install registers a disabled task without touching data',
   "$found=@(foreach($candidate in $folder.GetTasks(0)){if($candidate.Name -ceq $env:RELE_TEST_TASK){$candidate}})",
   "if($found.Count -eq 0){exit 0};if($found.Count -ne 1){throw 'Ambiguous fixture task'}",
   "$task=$found[0];$definition=$task.Definition;$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-  "if($definition.Principal.UserId -cne $current -or $definition.Actions.Count -ne 1 -or $definition.Actions.Item(1).Path -ine $env:RELE_TEST_EXE){throw 'Refusing to remove a foreign task'}",
+  "function Test-TaskOwner($user){try{$sid=[string]$user;if($sid -match '^S-1-'){$sid=([Security.Principal.SecurityIdentifier]::new($sid)).Value}else{$sid=([Security.Principal.NTAccount]::new($sid)).Translate([Security.Principal.SecurityIdentifier]).Value};return $sid -ceq $current}catch{return $false}}",
+  "if(-not (Test-TaskOwner $definition.Principal.UserId) -or $definition.Actions.Count -ne 1 -or -not [string]::Equals([IO.Path]::GetFullPath($definition.Actions.Item(1).Path),[IO.Path]::GetFullPath($env:RELE_TEST_EXE),[StringComparison]::OrdinalIgnoreCase)){throw 'Refusing to remove a foreign task'}",
   "try{$task.Stop(0)}catch{};$folder.DeleteTask($env:RELE_TEST_TASK,0)"
  ].join(';');
  try {
