@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm, mkdir, symlink, readFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, symlink, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { assertSteps, isPrereleaseVersion, packageNames, writeBundle, verifyBundles } from '../scripts/ci-contract.mjs';
 import { lookupSharedNativeRequest, summarizeSharedNativeRequest } from '../scripts/shared-probe-diagnostics.mjs';
 import { formatOwnerControlFailure, parseOwnerControlFailureOutput } from '../scripts/windows/owner-control-diagnostics.mjs';
@@ -803,6 +803,62 @@ test('Windows codex-start reports only the bounded validation phase on failure',
   assert.deepEqual(JSON.parse(result.stdout.trim()),{status:'uncertain',reasonCode:'uncertain',startPhase:'validation'});
   assert.doesNotMatch(result.stdout,/Rele:|private|codex\.exe/i);
  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('Windows deferred install registers a disabled task without touching data', async t => {
+ if(process.platform!=='win32') { t.skip('runs against Task Scheduler on Windows'); return; }
+ const {spawnSync}=await import('node:child_process');
+ const {findCSharpCompiler}=await import('../scripts/build-process-host.mjs');
+ const root=await mkdtemp(path.join(tmpdir(),'rele-deferred-install-'));
+ const application=path.join(root,'app'),data=path.join(root,'data');
+ const taskName='Rele-ci-deferred-'+randomUUID(),exe=path.join(application,'Rele.exe');
+ const source=fileURLToPath(new URL('../scripts/windows/Rele.cs',import.meta.url));
+ const env={...process.env,RELE_TEST_TASK:taskName,RELE_TEST_EXE:exe};
+ const inspectScript=[
+  "$ErrorActionPreference='Stop'",
+  "$service=New-Object -ComObject 'Schedule.Service';$service.Connect()",
+  "$task=$service.GetFolder('\\').GetTask($env:RELE_TEST_TASK);$definition=$task.Definition",
+  "$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$action=$definition.Actions.Item(1)",
+  "if($definition.Principal.UserId -cne $current -or $definition.Actions.Count -ne 1 -or $action.Path -ine $env:RELE_TEST_EXE -or $action.Arguments -cne 'serve'){throw 'Unexpected deferred task'}",
+  "[pscustomobject]@{enabled=[bool]$task.Enabled;instances=[int]$task.GetInstances(0).Count}|ConvertTo-Json -Compress"
+ ].join(';');
+ const cleanupScript=[
+  "$ErrorActionPreference='Stop'",
+  "$service=New-Object -ComObject 'Schedule.Service';$service.Connect();$folder=$service.GetFolder('\\')",
+  "$found=@(foreach($candidate in $folder.GetTasks(0)){if($candidate.Name -ceq $env:RELE_TEST_TASK){$candidate}})",
+  "if($found.Count -eq 0){exit 0};if($found.Count -ne 1){throw 'Ambiguous fixture task'}",
+  "$task=$found[0];$definition=$task.Definition;$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+  "if($definition.Principal.UserId -cne $current -or $definition.Actions.Count -ne 1 -or $definition.Actions.Item(1).Path -ine $env:RELE_TEST_EXE){throw 'Refusing to remove a foreign task'}",
+  "try{$task.Stop(0)}catch{};$folder.DeleteTask($env:RELE_TEST_TASK,0)"
+ ].join(';');
+ try {
+  await mkdir(application,{recursive:true}); await mkdir(data,{recursive:true});
+  const marker=path.join(data,'preserve.marker'); await writeFile(marker,'unchanged\n');
+  const compile=spawnSync(await findCSharpCompiler(),[
+   '/nologo','/target:winexe','/platform:x64','/codepage:65001',
+   '/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Management.dll','/r:Microsoft.CSharp.dll',
+   '/out:'+exe,source
+  ],{encoding:'utf8',maxBuffer:1024*1024});
+  assert.equal(compile.status,0,compile.stderr||'C# compilation failed');
+  const install=spawnSync(exe,[
+   'install','--quiet','--defer-start','--app-dir',application,'--data-dir',data,'--task-name',taskName,'--port','0'
+  ],{encoding:'utf8',env,timeout:15000,maxBuffer:1024*1024});
+  assert.equal(install.status,0,install.stderr||install.stdout||'Deferred install failed');
+  const inspected=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',inspectScript],{
+   encoding:'utf8',env,timeout:10000,maxBuffer:1024*1024
+  });
+  assert.equal(inspected.status,0,inspected.stderr||'Could not inspect the deferred task');
+  assert.deepEqual(JSON.parse(inspected.stdout.trim()),{enabled:false,instances:0});
+  assert.deepEqual(await readdir(data),['preserve.marker']);
+  assert.equal(await readFile(marker,'utf8'),'unchanged\n');
+  await assert.rejects(readFile(path.join(data,'instance.json')),error=>error.code==='ENOENT');
+ } finally {
+  const cleanup=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',cleanupScript],{
+   encoding:'utf8',env,timeout:10000,maxBuffer:1024*1024
+  });
+  assert.equal(cleanup.status,0,cleanup.stderr||'Could not safely remove the isolated task');
+  await rm(root,{recursive:true,force:true});
+ }
 });
 
 test('Windows canary forwards bounded driver operation from a versioned shared report', async t => {
