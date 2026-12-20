@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { ConfigStore, mergeConfig } from '../dist/server/config.js';
 import { findCSharpCompiler } from './build-process-host.mjs';
 import { installerCodex, sharedBackendPid, captureInstallerOwner, stopInstallerCodex, openInstallerWebSocket, removeInstallerFixture, closeInstallerChild } from './installer-codex-fixture.mjs';
@@ -116,6 +117,26 @@ async function stopped(address) {
   throw new Error('The installed Rele server is still running.');
 }
 
+function databaseDigest(file) {
+ const database=new DatabaseSync(file,{readOnly:true});
+ try {
+  const tables=database.prepare("SELECT name, sql FROM sqlite_schema WHERE type='table' AND name NOT IN ('sqlite_schema','sqlite_master','sqlite_temp_schema','sqlite_temp_master') ORDER BY name").all();
+  const snapshot=tables.map(({name,sql})=>{
+   const quote=value=>'"'+value.replaceAll('"','""')+'"';
+   const columns=database.prepare('PRAGMA table_info('+quote(name)+')').all().map(column=>quote(column.name));
+   const rows=database.prepare('SELECT * FROM '+quote(name)+(columns.length?' ORDER BY '+columns.join(', '):'')).all();
+   return {name,sql,rows};
+  });
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+ } finally { database.close(); }
+}
+
+async function assertTaskEnabled(expected) {
+ const state=JSON.parse(powershell("$service=New-Object -ComObject 'Schedule.Service';$service.Connect();$task=$service.GetFolder('\\').GetTask($env:RELE_SMOKE_TASK);[pscustomobject]@{Enabled=[bool]$task.Enabled;Instances=[int]$task.GetInstances(0).Count}|ConvertTo-Json -Compress"));
+ assert.equal(state.Enabled,expected,'Unexpected installed Task Scheduler enabled state.');
+ if(!expected) assert.equal(state.Instances,0,'Deferred task must have no running instances.');
+}
+
 const installArguments = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
   `/DIR=${application}`, `/RELEDATADIR=${data}`, `/RELETASKNAME=${task}`, '/RELEPORT=0', `/RELECODEXHOME=${codexHome}`];
 try {
@@ -185,6 +206,7 @@ try {
 
   console.log('Windows installer smoke: fresh installation enables Desktop environment integration by default');
   run(installer, [...installArguments, `/LOG=${path.join(temporary, 'install.log')}`]);
+  await assertTaskEnabled(true);
   const launcher = path.join(application, 'Rele.exe');
   const runtime = path.join(application, 'runtime', 'node.exe');
   const main = path.join(application, 'dist', 'server', 'main.js');
@@ -430,10 +452,27 @@ try {
 
   console.log('Windows installer smoke: same-version upgrade with backup');
   console.log('RELE_CI_STAGE=installer-same-version-upgrade-start');
-  const beforeUpgradePid = instance.pid;
+  const beforeUpgradeAddress = instance.address;
   const backupsBeforeUpgrade = new Set(await readdir(path.join(data, 'backups')));
-  run(installer, [...installArguments, `/LOG=${path.join(temporary, 'upgrade.log')}`]);
-  instance = await ready(beforeUpgradePid);
+  const upgradeLog = path.join(temporary, 'upgrade.log');
+  run(installer, [...installArguments, '/RELEDEFERSTART=1', '/LOG=' + upgradeLog]);
+  await assertTaskEnabled(false);
+  await stopped(beforeUpgradeAddress);
+  const currentInstance = await readFile(path.join(data, 'instance.json'), 'utf8').then(JSON.parse, () => null);
+  if (currentInstance?.address && currentInstance.address !== beforeUpgradeAddress) await stopped(currentInstance.address);
+  const backups = (await readdir(path.join(data, 'backups'))).filter(name => !backupsBeforeUpgrade.has(name));
+  assert.equal(backups.length, 1, 'An upgrade must create one backup before replacing the program.');
+  const preflightBackup = path.join(data, 'backups', backups[0]);
+  assert.equal(await exists(path.join(preflightBackup, 'rele.sqlite')), true);
+  assert.equal(databaseDigest(path.join(data, 'rele.sqlite')), databaseDigest(path.join(preflightBackup, 'rele.sqlite')),
+    'Database records must remain at the Setup backup until storage postflight.');
+  assert.deepEqual(await readFile(path.join(data, 'config.json')), await readFile(path.join(preflightBackup, 'config.json')),
+    'Config bytes must remain at the Setup backup until storage postflight.');
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
+
+  run(launcher, ['start', '--quiet']);
+  await assertTaskEnabled(true);
+  instance = await ready();
   await sharedBackendPid(codexFixture, sharedPid);
   assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
   process.kill(sharedPid, 0);
@@ -442,12 +481,8 @@ try {
   assert.equal(await exists(path.join(heldOwnerDirectory, 'Rele.Process.exe')), true);
   assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
   assert.equal(await readFile(path.join(data, 'config.json'), 'utf8'), configured);
-  const backups = (await readdir(path.join(data, 'backups'))).filter(name => !backupsBeforeUpgrade.has(name));
-  assert.equal(backups.length, 1, 'An upgrade must create a backup before replacing the program.');
-  assert.equal(await exists(path.join(data, 'backups', backups[0], 'rele.sqlite')), true);
-  assert.equal(await readFile(path.join(data, 'backups', backups[0], 'config.json'), 'utf8'), configured);
+  assert.equal(await readFile(path.join(preflightBackup, 'config.json'), 'utf8'), configured);
   console.log('RELE_CI_STAGE=installer-same-version-upgrade-verified');
-
   console.log('Windows installer smoke: panel opt-out survives default upgrade and explicit installer choices take precedence');
   run(launcher, ['desktop-unintegrate', '--quiet']);
   const manuallyDisabled = JSON.parse(await readFile(path.join(application, 'rele-install.json'), 'utf8'));
@@ -506,6 +541,7 @@ try {
   desktopEnvironment(emptyDesktopEnvironment);
   uninstalled = false;
   run(installer, [...installArguments, '/TASKS=desktop', `/LOG=${path.join(temporary, 'reinstall.log')}`]);
+  await assertTaskEnabled(true);
   instance = await ready();
   console.log('RELE_CI_STAGE=installer-reinstall-ready');
   await sharedBackendPid(codexFixture, sharedPid);
@@ -527,7 +563,7 @@ try {
     $_.Actions[0].Arguments -like 'desktop-check *'
   })).Count`);
   assert.equal(preflightTasks, '0', 'Completed and failed Desktop preflight tasks must be removed.');
-  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
+  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, deferredUpgrade: true, deferredPreflightUnchanged: true, explicitStartAfterDeferredUpgrade: true, defaultReinstallAutostart: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
   await writeFile(path.join(reportDirectory, 'installer-results.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
 } catch (error) {

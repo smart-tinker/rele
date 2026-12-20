@@ -94,6 +94,7 @@ var
   InstallTaskName: String;
   InstallPort: String;
   InstallCodexHome: String;
+  DeferInitialStart: Boolean;
   DesktopChoiceApplied: Boolean;
 
 function Quoted(Value: String): String;
@@ -188,7 +189,13 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  DeferStartParameter: String;
 begin
+  DeferStartParameter := ExpandConstant('{param:RELEDEFERSTART|0}');
+  if (DeferStartParameter <> '0') and (DeferStartParameter <> '1') then
+    RaiseException('RELEDEFERSTART must be 0 or 1.');
+  DeferInitialStart := DeferStartParameter = '1';
   InstallDataDir := ParameterOrPrevious('RELEDATADIR', ExpandConstant('{localappdata}\Rele'));
   InstallTaskName := ParameterOrPrevious('RELETASKNAME', '');
   InstallPort := ParameterOrPrevious('RELEPORT', '3210');
@@ -243,6 +250,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     Arguments := 'install' + SettingsArguments;
+    if DeferInitialStart then Arguments := Arguments + ' --defer-start';
     WarningFile := ExpandConstant('{tmp}\rele-desktop-warning.txt');
     DeleteFile(WarningFile);
     if WizardIsTaskSelected('desktop') then
@@ -267,7 +275,7 @@ end;
 
 function CanOpenRele: Boolean;
 begin
-  Result := Installed and not InstallFailed;
+  Result := Installed and not InstallFailed and not DeferInitialStart;
 end;
 
 function GetCustomSetupExitCode: Integer;
