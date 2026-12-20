@@ -50,6 +50,7 @@ internal static class Rele
     private static string AppDirectory;
     private static string MaintenanceDirectory;
     private static Settings Config;
+    private static string CodexStartPhase = "validation";
     private sealed class MaintenanceException : InvalidOperationException
     {
         public readonly string ReasonCode;
@@ -71,7 +72,7 @@ internal static class Rele
             }
             for (int i = 1; i < args.Length; i++)
             {
-                if (args[i] == "--quiet" || args[i] == "--backup" || args[i] == "--desktop-integration" || args[i] == "--prepare-codex" || args[i] == "--preserve-active" || args[i] == "--retry-desktop-integration") options.Add(args[i], "true");
+                if (args[i] == "--quiet" || args[i] == "--backup" || args[i] == "--desktop-integration" || args[i] == "--prepare-codex" || args[i] == "--preserve-active" || args[i] == "--retry-desktop-integration" || args[i] == "--defer-start") options.Add(args[i], "true");
                 else if (Array.IndexOf(new[] { "--app-dir", "--data-dir", "--task-name", "--port", "--codex-home", "--codex-executable", "--expected-sha256", "--error-file", "--warning-file", "--path-file", "--maintenance-dir" }, args[i]) >= 0 && i + 1 < args.Length)
                     options.Add(args[i], args[++i]);
                 else throw new InvalidOperationException("Неизвестный параметр Rele.");
@@ -82,6 +83,8 @@ internal static class Rele
                 throw new InvalidOperationException("Временные модули допустимы только для подготовки обновления.");
             if (options.ContainsKey("--expected-sha256") && command != "codex-update")
                 throw new InvalidOperationException("Ожидаемый хеш backend допустим только для codex-update.");
+            if (options.ContainsKey("--defer-start") && command != "install")
+                throw new InvalidOperationException("--defer-start допустим только при install.");
             SecurityIdentifier currentUser = WindowsIdentity.GetCurrent().User;
             if (currentUser.IsWellKnown(WellKnownSidType.LocalSystemSid) || currentUser.IsWellKnown(WellKnownSidType.LocalServiceSid) || currentUser.IsWellKnown(WellKnownSidType.NetworkServiceSid))
                 throw new InvalidOperationException("Установите и запускайте Rele из обычной учётной записи владельца Codex, а не SYSTEM или служебной учётной записи Windows.");
@@ -223,8 +226,9 @@ internal static class Rele
                     Config.DesktopIntegrationRequested = options.ContainsKey("--desktop-integration");
                     SaveDesktopSettings();
                 }
-                RegisterTask();
-                Start();
+                bool deferStart = options.ContainsKey("--defer-start");
+                RegisterTask(!deferStart);
+                if (!deferStart) Start();
                 MigrateLegacyStartup(legacy);
                 return 0;
             }
@@ -262,7 +266,9 @@ internal static class Rele
             {
                 var refusal = error as MaintenanceException;
                 string reason = refusal == null ? "uncertain" : refusal.ReasonCode;
-                Console.Out.WriteLine(Json.Serialize(new Dictionary<string, object> { { "status", reason == "uncertain" ? "uncertain" : "refused" }, { "reasonCode", reason } }));
+                var response = new Dictionary<string, object> { { "status", reason == "uncertain" ? "uncertain" : "refused" }, { "reasonCode", reason } };
+                if (command == "codex-start") response["startPhase"] = CodexStartPhase;
+                Console.Out.WriteLine(Json.Serialize(response));
                 Console.Error.WriteLine(message);
             }
             else if (!options.ContainsKey("--quiet")) MessageBox.Show(message, "Rele", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -336,7 +342,7 @@ internal static class Rele
         catch { return false; }
     }
 
-    private static void RegisterTask()
+    private static void RegisterTask(bool enabled)
     {
         dynamic folder = TaskFolder();
         OwnedTask(folder);
@@ -349,8 +355,8 @@ internal static class Rele
             "<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + user + "</UserId></LogonTrigger></Triggers>" +
             "<Principals><Principal id=\"User\"><UserId>" + user + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" +
             "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
-            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled>" +
-            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>" +
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>" + (enabled ? "true" : "false") +
+            "</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>" +
             "<Actions Context=\"User\"><Exec><Command>" + executable + "</Command><Arguments>serve</Arguments><WorkingDirectory>" + directory + "</WorkingDirectory></Exec></Actions></Task>";
         folder.RegisterTask(Config.TaskName, xml, 6, WindowsIdentity.GetCurrent().User.Value, null, 3, null);
     }
@@ -1762,6 +1768,7 @@ internal static class Rele
 
     private static Dictionary<string, object> StartCodexWebSocket(string executable, string codexHome, bool preserveActive)
     {
+        CodexStartPhase = "profile";
         if (!Path.IsPathRooted(executable) || !Path.IsPathRooted(codexHome)) throw new InvalidOperationException("Backend и профиль Codex должны быть абсолютными путями.");
         executable = CanonicalPath(executable); codexHome = CanonicalPath(codexHome);
         if (!File.Exists(executable)) throw new InvalidOperationException("Не найден штатный backend Codex.");
@@ -1777,8 +1784,10 @@ internal static class Rele
         // A Desktop-only fresh install may not have opened its original profile yet.
         Directory.CreateDirectory(codexHome);
         string cache = Path.Combine(Config.DataDirectory, "codex-websocket-owners"); PrivateDirectory(cache);
+        CodexStartPhase = "lock";
         using (var operation = CodexOperationLock("start.lock"))
         {
+            CodexStartPhase = "existing-owner";
             // desktop-check can run in another process; merge its endpoint before any settings write.
             Config = ReadInstallationSettings();
             if (Config.OwnerSid != WindowsIdentity.GetCurrent().User.Value) throw new InvalidOperationException("Установка принадлежит другой учётной записи.");
@@ -1845,7 +1854,9 @@ internal static class Rele
                     try { portCheck.Start(); }
                     catch (SocketException) { throw new InvalidOperationException("Адрес подготовленного Codex занят; прежний backend автоматически не запускается."); }
                     finally { portCheck.Stop(); }
+                    CodexStartPhase = "task-run";
                     previousTask.Run(null);
+                    CodexStartPhase = "receipt-wait";
                     var successorWait = Stopwatch.StartNew();
                     while (successorWait.ElapsedMilliseconds < 15000)
                     {
@@ -1858,6 +1869,7 @@ internal static class Rele
                     throw new InvalidOperationException("Подготовленный Codex не подтвердил запуск; будущая задача сохранена без возврата к старому backend.");
                 }
             }
+            CodexStartPhase = "prepare";
             int port;
             if (String.IsNullOrEmpty(Config.CodexWebSocketEndpoint))
             {
@@ -1881,11 +1893,14 @@ internal static class Rele
                 if (old != null) TaskFolder().DeleteTask(previous.TaskName, 0);
             }
             SaveCodexWebSocketOwner(owner, directory);
+            CodexStartPhase = "register";
             RegisterCodexWebSocketTask(owner, directory);
             dynamic task = OwnedCodexWebSocketTask(TaskFolder(), owner, directory);
             string receiptFile = Path.Combine(directory, "receipt.json");
             if (File.Exists(receiptFile)) File.Delete(receiptFile);
+            CodexStartPhase = "task-run";
             task.Run(null);
+            CodexStartPhase = "receipt-wait";
             var wait = Stopwatch.StartNew();
             while (wait.ElapsedMilliseconds < 15000)
             {

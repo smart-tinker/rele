@@ -3,12 +3,13 @@ import asyncio
 import json
 import pathlib
 import re
+import sys
 import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'scripts/shared-protocol-probe.py'
-HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver'}
+HELPERS = {'safe_error_type', 'safe_failure_code', 'safe_engine_driver_stage', 'safe_engine_driver_operation', 'safe_engine_driver_diagnostic', 'safe_failure_location', 'public_failure_location', 'safe_native_start_failure', 'record_cleanup_error', 'cleanup_failure_message', 'public_console_report', 'EngineDriver', 'safe_shell_start_evidence', 'shell_start_evidence'}
 
 
 def load_helpers(test):
@@ -16,12 +17,64 @@ def load_helpers(test):
     functions = [node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in HELPERS]
     missing = HELPERS - {function.name for function in functions}
     test.assertEqual(missing, set(), f'missing testable cleanup diagnostics: {sorted(missing)}')
-    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1}
+    namespace = {'Path': pathlib.Path, '__file__': str(PROBE), 're': re, 'json': json, 'time': time, 'asyncio': asyncio, 'ENGINE_READ_TIMEOUT_SECONDS': 1, 'ENGINE_WAIT_READ_TIMEOUT_SECONDS': 1, 'ENGINE_CANCEL_READ_TIMEOUT_SECONDS': 1}
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(PROBE), 'exec'), namespace)
     return namespace
 
 
 class CleanupDiagnostics(unittest.TestCase):
+    def test_native_start_failure_reports_only_synthetic_operation_exit_and_reason(self):
+        helpers = load_helpers(self)
+        self.assertTrue('safe_native_start_failure' in helpers, 'native start failure classifier is missing')
+
+        async def observe(operation, status, reason_code, exit_code):
+            encoded = json.dumps({
+                'status': status,
+                'reasonCode': reason_code,
+                'message': 'private child detail',
+                'path': 'C:\\\\private\\\\fixture',
+            })
+            program = 'import sys; sys.stdout.write(sys.argv[1]); sys.exit(int(sys.argv[2]))'
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', program, encoded, str(exit_code),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, _ = await process.communicate()
+            self.assertEqual(process.returncode, exit_code)
+            failure = helpers['safe_native_start_failure'](operation, process.returncode, stdout)
+            return helpers['public_console_report']({
+                'result': 'failed',
+                'failureType': 'AssertionError',
+                'nativeStartFailure': failure,
+                'exception': 'private child detail',
+                'stderrTail': ['private child detail at C:\\\\private\\\\fixture'],
+            })
+
+        async def run():
+            start = await observe('start', 'uncertain', 'uncertain', 17)
+            restart = await observe('restart', 'refused', 'clients-open', 23)
+            unknown = helpers['safe_native_start_failure']('start', 31, b'private malformed child output')
+            unknown_reason = helpers['safe_native_start_failure'](
+                'restart', 29, json.dumps({'status': 'refused', 'reasonCode': 'private-path:C:\\fixture'}).encode())
+            self.assertEqual(start['nativeStartFailure'], {
+                'operation': 'start', 'exitCode': 17, 'status': 'uncertain', 'reasonCode': 'uncertain',
+            })
+            self.assertEqual(restart['nativeStartFailure'], {
+                'operation': 'restart', 'exitCode': 23, 'status': 'refused', 'reasonCode': 'clients-open',
+            })
+            self.assertEqual(unknown, {
+                'operation': 'start', 'exitCode': 31, 'status': 'unknown', 'reasonCode': 'unknown',
+            })
+            self.assertEqual(unknown_reason, {
+                'operation': 'restart', 'exitCode': 29, 'status': 'refused', 'reasonCode': 'unknown',
+            })
+            self.assertIsNone(helpers['safe_native_start_failure']('stop', 17, b'{}'))
+            for report in (start, restart):
+                serialized = json.dumps(report)
+                for private in ('private child detail', 'C:\\\\private', 'exception', 'stderrTail', 'path', 'message'):
+                    self.assertNotIn(private, serialized)
+
+        asyncio.run(run())
+
     def test_failure_location_reports_only_probe_function_and_line(self):
         helpers = load_helpers(self)
 
@@ -84,6 +137,82 @@ class CleanupDiagnostics(unittest.TestCase):
 
         asyncio.run(read_eof())
 
+    def test_command_eof_reports_only_bounded_operation_and_keeps_cleanup_separate(self):
+        helpers = load_helpers(self)
+
+        class Stdin:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, value):
+                self.writes.append(value)
+
+            async def drain(self):
+                return None
+
+        class Process:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_eof()
+                self.stdin = Stdin()
+                self.returncode = 17
+
+        cases = (
+            ('wait', {'status': 'running', 'threadId': 'PRIVATE_THREAD'}, 'wait-running'),
+            ('wait', {'status': 'waiting_approval', 'requestId': 'PRIVATE_APPROVAL'}, 'wait-approval'),
+            ('wait', {}, 'wait-completion'),
+            ('cancel', {'requestId': 'PRIVATE_REQUEST'}, 'cancel'),
+            ('snapshot', {}, 'other'),
+            ('snapshot', {'processId': 4242}, 'snapshot-process'),
+            ('ingest', {'platform': 'slack', 'eventId': 'PRIVATE_EVENT', 'text': 'PRIVATE_PARAMETER'}, 'ingest'),
+            ('private-dispatch-operation', {'requestId': 'PRIVATE_REQUEST', 'text': 'PRIVATE_PARAMETER'}, 'other'),
+        )
+
+        async def run():
+            for action, fields, expected_operation in cases:
+                process = Process()
+                driver = helpers['EngineDriver'](process)
+                with self.assertRaises(RuntimeError) as raised:
+                    await driver.command(action, **fields)
+                self.assertEqual(len(process.stdin.writes), 1)
+                self.assertEqual(json.loads(process.stdin.writes[0]), {'action': action, **fields})
+
+                error = raised.exception
+                cleanup_errors = []
+
+                async def fail_cleanup():
+                    raise AssertionError('PRIVATE_CLEANUP_DETAIL')
+
+                await helpers['record_cleanup_error'](
+                    cleanup_errors, 'engine.close', 'engine-driver-process', fail_cleanup, 101, 202)
+                report = helpers['public_console_report']({
+                    'result': 'failed',
+                    'failureType': helpers['safe_error_type'](error),
+                    'failureCode': helpers['safe_failure_code'](error),
+                    'engineDriverExitCode': getattr(error, 'engine_driver_exit_code', None),
+                    'engineDriverOperation': getattr(error, 'engine_driver_operation', None),
+                    'cleanupErrors': cleanup_errors,
+                    'exception': 'PRIVATE_PRIMARY_DETAIL',
+                    'requestId': 'PRIVATE_REQUEST',
+                    'threadId': 'PRIVATE_THREAD',
+                })
+                self.assertEqual(report.get('engineDriverOperation'), expected_operation)
+                self.assertEqual(report['failureCode'], 'engine-driver-exited-before-response')
+                self.assertEqual(report['engineDriverExitCode'], 17)
+                self.assertEqual(report['cleanupErrors'][0]['operation'], 'engine.close')
+                self.assertEqual(report['cleanupErrors'][0]['errorType'], 'AssertionError')
+                serialized = json.dumps(report)
+                for private in ('PRIVATE_', 'private-dispatch-operation', 'requestId', 'threadId'):
+                    self.assertNotIn(private, serialized)
+
+            for invalid_operation in ('private-dispatch-operation', 'WAIT-RUNNING'):
+                unknown = helpers['public_console_report']({
+                    'result': 'failed', 'engineDriverOperation': invalid_operation})
+                self.assertEqual(unknown.get('engineDriverOperation'), 'other')
+                self.assertNotIn(invalid_operation, json.dumps(unknown))
+
+        asyncio.run(run())
+
     def test_startup_eof_reports_only_allowlisted_connect_candidate_status_and_readiness_diagnostics(self):
         helpers = load_helpers(self)
 
@@ -128,6 +257,101 @@ class CleanupDiagnostics(unittest.TestCase):
                 self.assertNotIn(private, serialized)
 
         asyncio.run(read_eof())
+
+    def test_desktop_selection_start_survives_eof_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+
+        class Process:
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_data((
+                    '{"probeStage":"windows-desktop-selection"}\n'
+                    '{"probeDiagnostic":{"kind":"windows-desktop-selection","outcome":"candidate-resolution-start","message":"PRIVATE_MESSAGE","path":"PRIVATE_PATH"}}\n'
+                    '{"probeDiagnostic":{"kind":"windows-desktop-selection","outcome":"candidate-resolution-failed","message":"PRIVATE_MESSAGE","path":"PRIVATE_PATH"}}\n'
+                ).encode())
+                self.stdout.feed_eof()
+                self.returncode = 1
+
+        async def read_eof():
+            driver = helpers['EngineDriver'](Process())
+            with self.assertRaises(RuntimeError) as raised:
+                await driver.read()
+            report = helpers['public_console_report']({
+                'result': 'failed',
+                'failureType': 'RuntimeError',
+                'engineDriverStage': getattr(raised.exception, 'engine_driver_stage', None),
+                'engineDriverDiagnostics': getattr(raised.exception, 'engine_driver_diagnostics', []),
+                'exception': 'PRIVATE_MESSAGE',
+                'stderrTail': ['PRIVATE_PATH'],
+            })
+            self.assertEqual(report['engineDriverStage'], 'windows-desktop-selection')
+            self.assertEqual(report['engineDriverDiagnostics'], [
+                {'kind': 'windows-desktop-selection', 'outcome': 'candidate-resolution-start'},
+            ])
+            serialized = json.dumps(report)
+            for private in ('PRIVATE_MESSAGE', 'PRIVATE_PATH', 'message', 'path', 'exception', 'stderrTail',
+                            'candidate-resolution-failed'):
+                self.assertNotIn(private, serialized)
+
+        asyncio.run(read_eof())
+
+    def test_native_start_phase_is_allowlisted_and_redacted(self):
+        safe = load_helpers(self)['safe_engine_driver_diagnostic']
+        self.assertEqual(safe({'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain',
+                               'path': 'private/path', 'message': 'private failure'}),
+                         {'kind': 'windows-native-start', 'phase': 'receipt-wait', 'reason': 'uncertain'})
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'private', 'reason': 'uncertain'}))
+        self.assertIsNone(safe({'kind': 'windows-native-start', 'phase': 'lock', 'reason': 'private'}))
+
+    def test_owner_start_diagnostic_is_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+        for outcome in ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-receipt', 'other'):
+            self.assertEqual(helpers['safe_engine_driver_diagnostic']({
+                'kind': 'windows-owner-start', 'outcome': outcome, 'path': 'private/path', 'message': 'private failure',
+            }), {'kind': 'windows-owner-start', 'outcome': outcome})
+        self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
+            'kind': 'windows-owner-start', 'outcome': 'private-outcome',
+        }))
+
+    def test_owner_executable_diagnostic_is_allowlisted_and_redacted(self):
+        helpers = load_helpers(self)
+        outcomes = ('timeout', 'output-limit', 'spawn-error', 'nonzero-exit', 'exit-unconfirmed', 'invalid-output', 'unsupported-version',
+                    'path-resolution-error', 'path-mismatch', 'other')
+        for outcome in outcomes:
+            self.assertEqual(helpers['safe_engine_driver_diagnostic']({
+                'kind': 'windows-owner-executable', 'outcome': outcome,
+                'path': 'private/path', 'message': 'private failure',
+            }), {'kind': 'windows-owner-executable', 'outcome': outcome})
+        self.assertIsNone(helpers['safe_engine_driver_diagnostic']({
+            'kind': 'windows-owner-executable', 'outcome': 'private-outcome', 'path': 'private/path',
+        }))
+        report = helpers['public_console_report']({
+            'result': 'failed',
+            'engineDriverDiagnostics': [
+                {'kind': 'windows-owner-executable', 'outcome': 'timeout', 'path': 'private/path'},
+                {'kind': 'windows-owner-executable', 'outcome': 'exit-unconfirmed', 'path': 'private/path'},
+                {'kind': 'windows-owner-executable', 'outcome': 'unsupported-version', 'message': 'private failure'},
+                {'kind': 'windows-owner-executable', 'outcome': 'path-mismatch', 'message': 'private failure'},
+            ],
+        })
+        self.assertEqual(report['engineDriverDiagnostics'], [
+            {'kind': 'windows-owner-executable', 'outcome': 'timeout'},
+            {'kind': 'windows-owner-executable', 'outcome': 'exit-unconfirmed'},
+            {'kind': 'windows-owner-executable', 'outcome': 'unsupported-version'},
+            {'kind': 'windows-owner-executable', 'outcome': 'path-mismatch'},
+        ])
+        for private in ('private/path', 'private failure'):
+            self.assertNotIn(private, json.dumps(report))
+        unknown_report = helpers['public_console_report']({
+            'result': 'failed',
+            'engineDriverDiagnostics': [{
+                'kind': 'windows-owner-executable', 'outcome': 'private-outcome',
+                'path': 'private/path', 'message': 'private failure',
+            }],
+        })
+        self.assertEqual(unknown_report['engineDriverDiagnostics'], [])
+        for private in ('private-outcome', 'private/path', 'private failure'):
+            self.assertNotIn(private, json.dumps(unknown_report))
 
     def test_public_report_preserves_bounded_prefilter_discovery_only(self):
         helpers = load_helpers(self)
@@ -827,6 +1051,124 @@ class CleanupDiagnostics(unittest.TestCase):
             self.assertEqual(process.returncode, 0)
 
         asyncio.run(close_after_snapshot_timeout())
+
+    def test_cancel_shell_start_diagnostics_correlate_request_approval_and_provider_action(self):
+        helpers = load_helpers(self)
+        expected = {
+            'requestCorrelation': 'matched',
+            'requestStatus': 'starting',
+            'approvalCorrelation': 'matched',
+            'approvalStatus': 'pending',
+            'approvalMethod': 'commandExecution',
+            'approvalAccepted': True,
+            'providerCorrelation': 'matched',
+            'providerActions': [{'action': 'shell', 'result': 'sent'}],
+            'providerActionsTruncated': False,
+            'shellActionSent': True,
+            'shellChildReady': True,
+        }
+        public = helpers['public_console_report']({'result': 'failed', 'shellStartEvidence': expected})
+        self.assertEqual(public.get('shellStartEvidence'), expected,
+            'public report must retain the bounded shell-start evidence')
+
+        build = helpers.get('shell_start_evidence')
+        self.assertTrue(callable(build), 'shared probe must expose request-correlated shell-start evidence')
+        cancel = {'id': 'private-cancel-request', 'eventId': 'cancel', 'status': 'starting'}
+        other = {'id': 'private-other-request', 'eventId': 'other', 'status': 'running'}
+        cancel_approval = {'id': 'private-cancel-approval', 'requestId': cancel['id'],
+            'method': 'item/commandExecution/requestApproval', 'status': 'pending'}
+        other_approval = {'id': 'private-other-approval', 'requestId': other['id'],
+            'method': 'item/commandExecution/requestApproval', 'status': 'pending'}
+        snapshot = {'requests': [other, cancel], 'approvals': [other_approval, cancel_approval]}
+        other_record = {'input': [
+            {'role': 'user', 'content': [{'type': 'input_text', 'text': 'old shared-cancel-request in history'}]},
+            {'role': 'user', 'content': [{'type': 'input_text', 'text': 'private other request is current'}]},
+        ]}
+        cancel_record = {'input': [{'role': 'user', 'content': [{'type': 'input_text',
+            'text': 'private cancel body shared-cancel-request'}]}]}
+        other_shell = {'index': 2, 'action': 'shell', 'result': 'sent', 'callId': 'private-call'}
+        cancel_hold = {'index': 1, 'action': 'hold', 'result': 'sent', 'callId': 'private-call'}
+
+        request, approvals, evidence = build(
+            snapshot, [other_record, cancel_record], [other_shell, cancel_hold],
+            approval_accepted=False, ready_file_exists=True)
+        self.assertTrue(request is not None and request.get('eventId') == 'cancel', 'select exactly the synthetic cancel request')
+        self.assertTrue(len(approvals) == 1 and approvals[0].get('requestId') == request.get('id'), 'correlate approval by request ID')
+        self.assertEqual(evidence, {
+            'requestCorrelation': 'matched',
+            'requestStatus': 'starting',
+            'approvalCorrelation': 'matched',
+            'approvalStatus': 'pending',
+            'approvalMethod': 'commandExecution',
+            'approvalAccepted': False,
+            'providerCorrelation': 'matched',
+            'providerActions': [{'action': 'hold', 'result': 'sent'}],
+            'providerActionsTruncated': False,
+            'shellActionSent': False,
+            'shellChildReady': False,
+        }, 'history text and permuted indexes must not attribute the other request shell action to cancel')
+
+        _, _, shell_evidence = build(
+            snapshot, [cancel_record], [{'index': 999, 'action': 'approval', 'result': 'sent'}],
+            approval_accepted=True, ready_file_exists=True)
+        self.assertFalse(shell_evidence['shellActionSent'], 'approval-only provider action is not a shell start')
+        self.assertFalse(shell_evidence['shellChildReady'], 'an unrelated ready file does not prove the approval action started a shell')
+        direct_snapshot = {'requests': [cancel], 'approvals': []}
+        _, _, direct_shell = build(direct_snapshot, [cancel_record], [{'index': 0, 'action': 'shell', 'result': 'sent'}],
+            approval_accepted=False, ready_file_exists=True)
+        self.assertTrue(direct_shell['shellChildReady'])
+
+        public = helpers['public_console_report']({
+            'result': 'failed',
+            'shellStartEvidence': {
+                **shell_evidence,
+                'requestId': 'private-cancel-request',
+                'providerActions': [
+                    {'action': 'shell', 'result': 'sent', 'command': 'private command', 'path': 'private/path'},
+                    {'action': 'raw-private-value', 'result': 'private provider body'},
+                ],
+                'raw': 'private provider body',
+            },
+        })
+        self.assertTrue(public.get('shellStartEvidence', {}).get('providerActions') == [{'action': 'shell', 'result': 'sent'}],
+            'public output must include only allowlisted provider action fields')
+        serialized = json.dumps(public)
+        private_values = ('private-cancel-request', 'private-cancel-approval', 'shared-cancel-request',
+            'private command', 'private/path', 'private provider body', 'private-call')
+        self.assertFalse(any(private in serialized for private in private_values), 'public output leaked private fixture data')
+
+        many_actions = [{'action': 'hold', 'result': 'sent'}] * 10
+        bounded = helpers['public_console_report']({'result': 'failed', 'shellStartEvidence': {
+            **shell_evidence, 'providerActions': many_actions,
+        }})['shellStartEvidence']
+        self.assertTrue(len(bounded['providerActions']) == 8 and bounded['providerActionsTruncated'],
+            'public provider actions must stay bounded')
+
+        duplicate = {'requests': [cancel, {**cancel, 'id': 'private-duplicate'}], 'approvals': [cancel_approval]}
+        request, approvals, evidence = build(
+            duplicate, [cancel_record], [cancel_hold], approval_accepted=False, ready_file_exists=False)
+        self.assertTrue(request is None, 'duplicate cancel requests must not be matched')
+        self.assertTrue(approvals == [], 'ambiguous requests must not expose approval identities')
+        self.assertEqual(evidence['requestCorrelation'], 'ambiguous')
+        self.assertEqual(evidence['approvalCorrelation'], 'ambiguous')
+
+        cases = (
+            ('approval-only', snapshot, [cancel_record],
+             [{'index': 999, 'action': 'approval', 'result': 'sent', 'callId': 'private-approval-call'}]),
+            ('duplicate-cancel', duplicate, [cancel_record],
+             [{'index': 999, 'action': 'shell', 'result': 'sent', 'callId': 'private-duplicate-call'}]),
+            ('missing-cancel', {'requests': [other], 'approvals': [other_approval]}, [cancel_record],
+             [{'index': 999, 'action': 'shell', 'result': 'sent', 'callId': 'private-missing-call'}]),
+            ('foreign-record-with-stale-marker', {'requests': [cancel], 'approvals': []}, [other_record],
+             [{'index': 1, 'action': 'shell', 'result': 'sent', 'callId': 'private-foreign-call'}]),
+        )
+        for scenario, candidate_snapshot, candidate_records, candidate_trace in cases:
+            with self.subTest(scenario=scenario):
+                _, _, candidate = build(
+                    candidate_snapshot, candidate_records, candidate_trace,
+                    approval_accepted=False, ready_file_exists=True)
+                self.assertFalse(candidate['shellActionSent'], 'only a unique cancel request with a sent shell action is a shell start')
+                self.assertFalse(candidate['shellChildReady'], 'a ready file cannot repair missing or ambiguous request correlation')
 
 if __name__ == '__main__':
     unittest.main()
