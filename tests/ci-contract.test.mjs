@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm, mkdir, symlink, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, symlink, readFile, readdir, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -851,8 +851,14 @@ test('Windows deferred install leaves stored data unchanged', async t => {
   });
   assert.equal(inspected.status,0,inspected.stderr||'Could not inspect the deferred task');
   assert.deepEqual(JSON.parse(inspected.stdout.trim()),{enabled:false,instances:0});
+  const ownerDirectory=path.join(data,'codex-websocket-owners');
   assert.deepEqual((await readdir(data)).sort(),['codex-websocket-owners','preserve.marker']);
-  assert.deepEqual(await readdir(path.join(data,'codex-websocket-owners')),[]);
+  assert.deepEqual((await readdir(ownerDirectory)).sort(),['integration.lock','start.lock']);
+  for(const name of ['integration.lock','start.lock']) {
+   const info=await lstat(path.join(ownerDirectory,name));
+   assert.equal(info.isFile(),true);
+   assert.equal(info.size,0);
+  }
   assert.equal(await readFile(marker,'utf8'),'unchanged\n');
   await assert.rejects(readFile(path.join(data,'instance.json')),error=>error.code==='ENOENT');
  } finally {
