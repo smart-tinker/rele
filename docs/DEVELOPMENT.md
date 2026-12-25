@@ -26,7 +26,7 @@ acceptance host — Linux**. Она проверяет только готовы
 без исходников и dev-suite. Merge в `main` требует успешных `CI gate`, `CodeQL`
 и `Dependency review` от GitHub Actions и актуальной ветки относительно main;
 активный ruleset также запрещает удаление/force-push и требует разрешения review
-threads (сверено с GitHub 2026-11-14). Состав проверок и attestations описан в
+threads (сверено с GitHub 2026-12-25). Состав проверок и attestations описан в
 [CI](CI.md).
 
 В этапе acceptance не запускаются `npm ci`, typecheck, Vitest, компиляция или
