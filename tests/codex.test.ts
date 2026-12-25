@@ -80,7 +80,7 @@ async function managedFixture(options: {
       switch (message.method) {
         case 'initialize':
           if (options.malformed) { writeSync(2, 'synthetic-secret-never-published\\n'); writeSync(1, 'malformed-json\\n'); break; }
-          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: process.platform === 'win32' ? 'windows' : 'unix', platformOs: process.platform });
+          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: options.persistInjectThenDropAck ? (process.platform === 'win32' ? 'windows' : 'unix') : 'fixture', platformOs: process.platform });
           break;
         case 'server/diagnostics': reply({ process: { id: options.diagnosticPid === 'parent' ? process.ppid : process.pid }, gauges: [] }); break;
         case 'thread/backgroundTerminals/list': reply({ data: terminals(), nextCursor: null }); break;
