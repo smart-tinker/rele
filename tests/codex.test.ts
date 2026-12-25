@@ -113,7 +113,7 @@ async function managedFixture(options: {
           break;
         case 'thread/inject_items':
           if (options.persistInjectThenDropAck) {
-            appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\n');
+            appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\\n');
             try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
           }
           if (options.dropInjectAck) process.exit(0);
