@@ -46,6 +46,7 @@ async function managedFixture(options: {
   contextRead?: 'busy' | 'notLoaded' | 'wrong';
   contextQueue?: 'pending' | 'afterResume';
   dropInjectAck?: boolean;
+  persistInjectThenDropAck?: boolean;
   malformed?: boolean;
   diagnosticPid?: 'parent';
   terminals?: boolean;
@@ -62,7 +63,7 @@ async function managedFixture(options: {
   await writeFile(log, '');
   if (options.mutableTerminals) await writeFile(backendPath, JSON.stringify({ terminals: options.terminals ? [{ itemId:'fixture-command', processId:'1234' }] : [] }));
   await writeFile(executable, `
-    import { appendFileSync, readFileSync, writeSync } from 'node:fs';
+    import { appendFileSync, closeSync, openSync, readFileSync, writeSync } from 'node:fs';
     import { createInterface } from 'node:readline';
     const log = ${JSON.stringify(log)}, options = ${JSON.stringify(options)}, thread = ${JSON.stringify(rawThread)}, backendPath = ${JSON.stringify(backendPath)};
     const record = value => appendFileSync(log, JSON.stringify(value) + '\\n');
@@ -79,7 +80,7 @@ async function managedFixture(options: {
       switch (message.method) {
         case 'initialize':
           if (options.malformed) { writeSync(2, 'synthetic-secret-never-published\\n'); writeSync(1, 'malformed-json\\n'); break; }
-          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: 'fixture', platformOs: process.platform });
+          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: process.platform === 'win32' ? 'windows' : 'unix', platformOs: process.platform });
           break;
         case 'server/diagnostics': reply({ process: { id: options.diagnosticPid === 'parent' ? process.ppid : process.pid }, gauges: [] }); break;
         case 'thread/backgroundTerminals/list': reply({ data: terminals(), nextCursor: null }); break;
@@ -108,9 +109,13 @@ async function managedFixture(options: {
           break;
         case 'thread/read':
           if (message.params.threadId === 'fixture-release-now') send({ method: 'thread/closed', params: { threadId: released } });
-          reply({ thread: { ...thread, id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
+          reply({ thread: { ...thread, ...(options.persistInjectThenDropAck ? { path: `${process.env.CODEX_HOME}/sessions/${thread.id}.jsonl` } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
           break;
         case 'thread/inject_items':
+          if (options.persistInjectThenDropAck) {
+            appendFileSync(`${process.env.CODEX_HOME}/sessions/${thread.id}.jsonl`, JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\n');
+            try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
+          }
           if (options.dropInjectAck) process.exit(0);
           reply({});
           break;
@@ -1217,6 +1222,22 @@ describe('Codex passive context', () => {
     await f.client.connect();
     expect((await f.calls()).filter(call => call.method === 'thread/inject_items')).toHaveLength(1);
     expect((await f.calls()).filter(call => call.method === 'thread/resume')).toHaveLength(1);
+  });
+
+  it('reconciles a managed persisted context item after a lost ACK without appending twice', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'Rele managed receipts '));
+    cleanup.push(() => rm(home, { recursive: true, force: true }));
+    const sessions = path.join(home, 'sessions');
+    await mkdir(sessions);
+    const rolloutPath = path.join(sessions, `${threadId}.jsonl`);
+    await writeFile(rolloutPath, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+    const f = await managedFixture({ codexHome: home, persistInjectThenDropAck: true });
+    await f.client.connect();
+    await expect(f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context')).rejects.toBeInstanceOf(CodexTransportError);
+    await f.client.connect();
+    await f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context');
+    expect((await f.calls()).filter(call => call.method === 'thread/inject_items')).toHaveLength(1);
+    expect((await readFile(rolloutPath, 'utf8')).match(/telegram-entry/g)).toHaveLength(1);
   });
 });
 
