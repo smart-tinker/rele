@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlackSync, quotedEntry, legacyQuotedEntry, slackContextItemId } from '../src/server/slack-sync.js';
 import { Store } from '../src/server/store.js';
-import { CodexThreadBusyError, type CodexClient } from '../src/server/codex.js';
+import { CodexContextUncertainError, CodexThreadBusyError, type CodexClient } from '../src/server/codex.js';
 import { ChannelError, type Channel } from '../src/server/channels/common.js';
 import type { CodexConnectionState, Endpoint, SlackTranscriptMessage } from '../src/shared/types.js';
 
@@ -265,18 +265,22 @@ describe('durable Slack passive sync', () => {
     expect(f.codex.releaseThread).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('retries passive context with its stable marker after busy=%s and always releases ownership', async busy => {
+  it.each(['busy', 'pre-write', 'uncertain'] as const)('retries passive context after %s with the right safety state', async outcome => {
     const f = fixture(); const entry = f.store.recordSlackMessage(f.message())!;
     await f.sync.backfill();
-    f.codex.injectContext.mockRejectedValueOnce(busy ? new CodexThreadBusyError('original-codex') : new Error('Lost append ACK'));
+    const error = outcome === 'busy' ? new CodexThreadBusyError('original-codex')
+      : outcome === 'uncertain' ? new CodexContextUncertainError() : new Error('Pre-write validation failed');
+    f.codex.injectContext.mockRejectedValueOnce(error);
     expect(await f.sync.drain(f.conversation.id)).toBe(false);
-    expect(f.store.getSlackSyncEntry(entry.id)?.state).toBe(busy ? 'pending' : 'uncertain');
+    expect(f.store.getSlackSyncEntry(entry.id)?.state).toBe(outcome === 'uncertain' ? 'uncertain' : 'pending');
     expect(f.codex.releaseThread).toHaveBeenCalledTimes(1);
     expect(await f.sync.drain(f.conversation.id)).toBe(false);
     expect(f.codex.injectContext).toHaveBeenCalledTimes(1);
     advance(5001);
     expect(await f.sync.drain(f.conversation.id)).toBe(true);
-    expect(f.codex.injectContext.mock.calls[1]).toEqual(f.codex.injectContext.mock.calls[0]);
+    const retry = f.codex.injectContext.mock.calls[1];
+    expect(retry.slice(0, 3)).toEqual(f.codex.injectContext.mock.calls[0].slice(0, 3));
+    expect(retry[3]?.reconcileOnly).toBe(outcome === 'uncertain' ? true : undefined);
     expect(f.store.getSlackSyncEntry(entry.id)?.state).toBe('applied');
     expect(f.codex.releaseThread).toHaveBeenCalledTimes(2);
   });
@@ -284,9 +288,9 @@ describe('durable Slack passive sync', () => {
   it('keeps shared-server context pending until its durable receipt is confirmed', async () => {
     const f = fixture(); const entry = f.store.recordSlackMessage(f.message())!;
     await f.sync.backfill(); f.status.transport = 'proxy';
-    f.codex.injectContext.mockRejectedValueOnce(new Error('Receipt not confirmed'));
+    f.codex.injectContext.mockRejectedValueOnce(new CodexContextUncertainError());
     expect(await f.sync.drain(f.conversation.id)).toBe(false);
-    expect(f.store.getSlackSyncStream(entry.streamId)?.error).toContain('Receipt not confirmed');
+    expect(f.store.getSlackSyncStream(entry.streamId)?.error).toContain('сверка');
     expect(f.store.getSlackSyncEntry(entry.id)?.state).toBe('uncertain');
     expect(f.codex.injectContext).toHaveBeenCalledTimes(1);
     advance(5001);

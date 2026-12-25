@@ -35,6 +35,8 @@ export interface CodexServerRequest extends CodexNotification { id: RpcId }
 export interface CodexContextReceiptCandidates {
   itemId: string;
   entries: { entryId: string; text: string }[];
+  /** Retry an uncertain append by checking its durable receipt only. */
+  reconcileOnly?: boolean;
 }
 export type PublicHistoryEvent = { step: { id: string; text: string } } | { boundary: string };
 export interface RequestLocation {
@@ -127,6 +129,15 @@ export class CodexThreadBusyError extends Error {
   constructor(readonly threadId: string, readonly reason: keyof typeof busyMessages = 'foreign_writer') {
     super(busyMessages[reason]);
     this.name = 'CodexThreadBusyError';
+  }
+}
+
+/** A mutating context RPC may have been accepted; retry only after receipt reconciliation. */
+export class CodexContextUncertainError extends Error {
+  readonly uncertain = true;
+  constructor() {
+    super('Codex не подтвердил сохранение фонового контекста; требуется сверка.');
+    this.name = 'CodexContextUncertainError';
   }
 }
 
@@ -470,7 +481,7 @@ export class CodexClient extends EventEmitter {
     this.requireQueue();
     if (!this.isVerifiedVersion()) throw new Error(`Для фонового контекста нужен проверенный Codex ${SUPPORTED_CODEX_VERSION}.`);
     const runtime = this.runtime;
-    const home = shared ? await this.localContextHome(runtime) : undefined;
+    const home = await this.localContextHome(runtime);
     const current = () => {
       if (!runtime || this.runtime !== runtime || !this.state.connected) throw new CodexTransportError('Соединение Codex изменилось во время сохранения контекста.');
     };
@@ -493,8 +504,14 @@ export class CodexClient extends EventEmitter {
       current();
       return found;
     };
+    // An uncertain prior write can only be resolved by a matching durable receipt.
+    if (candidates?.reconcileOnly) {
+      try { if (await receipt()) return; }
+      catch { /* An unreadable receipt cannot prove that replay is safe. */ }
+      throw new CodexContextUncertainError();
+    }
     // Resolve an earlier lost ACK without acquiring a writer or appending the raw item twice.
-    if (shared && await receipt()) return;
+    if (await receipt()) return;
     // Resume may drain a persisted queue. Check before acquiring the original writer too.
     const pending = await this.call<Page<QueueEntry>>('thread/queue/list', { threadId, limit: 1 });
     if (!Array.isArray(pending?.data)) throw new CodexTransportError('Codex вернул некорректную очередь фонового контекста.', 'invalid-protocol');
@@ -516,13 +533,22 @@ export class CodexClient extends EventEmitter {
     const queue = await this.call<Page<QueueEntry>>('thread/queue/list', { threadId, limit: 1 });
     if (!Array.isArray(queue?.data)) throw new CodexTransportError('Codex вернул некорректную очередь фонового контекста.', 'invalid-protocol');
     if (queue.data.length || queue.nextCursor) throw new CodexThreadBusyError(threadId, 'queued_input');
-    if (shared && await receipt()) return;
+    if (await receipt()) return;
     current();
     // Raw item IDs are attribution, not server idempotency keys. Never retry the RPC here.
-    await this.call('thread/inject_items', {
-      threadId, items: [{ type: 'message', id: itemId, role: 'user', content: [{ type: 'input_text', text }] }],
-    });
-    if (shared && !await receipt()) throw new Error('Codex принял контекст, но сохранённая запись пока не подтверждена. Контекст остаётся в ожидании.');
+    try {
+      await this.call('thread/inject_items', {
+        threadId, items: [{ type: 'message', id: itemId, role: 'user', content: [{ type: 'input_text', text }] }],
+      });
+    } catch {
+      throw new CodexContextUncertainError();
+    }
+    try {
+      if (!await receipt()) throw new CodexContextUncertainError();
+    } catch (error) {
+      if (error instanceof CodexContextUncertainError) throw error;
+      throw new CodexContextUncertainError();
+    }
   }
 
   private async localContextHome(runtime: CodexRuntime | undefined, selectedHome?: string): Promise<string> {

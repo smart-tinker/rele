@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import { CodexClient, CodexSteerRefusedError, CodexThreadBusyError, CodexTransportError, classifyCodexConnectionFailure, type CodexNotification } from '../src/server/codex.js';
+import { CodexClient, CodexContextUncertainError, CodexSteerRefusedError, CodexThreadBusyError, CodexTransportError, classifyCodexConnectionFailure, type CodexNotification } from '../src/server/codex.js';
 import { SharedCodexError } from '../src/server/codex-shared.js';
 import { Engine } from '../src/server/engine.js';
 import { Store } from '../src/server/store.js';
@@ -1215,10 +1215,10 @@ describe('Codex passive context', () => {
     expect((await f.calls()).some(call => call.method === 'thread/inject_items')).toBe(false);
   });
 
-  it('propagates unknown transport outcomes and never replays an injection itself', async () => {
+  it('classifies a lost passive-context ACK as uncertain and never replays inside CodexClient', async () => {
     const f = await managedFixture({ dropInjectAck: true });
     await f.client.connect();
-    await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toBeInstanceOf(CodexTransportError);
+    await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toBeInstanceOf(CodexContextUncertainError);
     await f.client.connect();
     expect((await f.calls()).filter(call => call.method === 'thread/inject_items')).toHaveLength(1);
     expect((await f.calls()).filter(call => call.method === 'thread/resume')).toHaveLength(1);
@@ -1233,11 +1233,34 @@ describe('Codex passive context', () => {
     await writeFile(rolloutPath, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
     const f = await managedFixture({ codexHome: home, persistInjectThenDropAck: true });
     await f.client.connect();
-    await expect(f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context')).rejects.toBeInstanceOf(CodexTransportError);
+    await expect(f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context')).rejects.toBeInstanceOf(CodexContextUncertainError);
     await f.client.connect();
-    await f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context');
+    await f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context', {
+      itemId: `rele-context-${createHash('sha256').update(JSON.stringify([threadId, 'telegram-entry'])).digest('hex').slice(0, 48)}`,
+      entries: [], reconcileOnly: true,
+    });
     expect((await f.calls()).filter(call => call.method === 'thread/inject_items')).toHaveLength(1);
-    expect((await readFile(rolloutPath, 'utf8')).match(/telegram-entry/g)).toHaveLength(1);
+    expect((await readFile(rolloutPath, 'utf8')).match(/Passive Telegram context/g)).toHaveLength(1);
+  });
+
+  it('keeps an uncertain managed append blocked when the exact durable receipt is absent', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'Rele managed missing receipt '));
+    cleanup.push(() => rm(home, { recursive: true, force: true }));
+    const sessions = path.join(home, 'sessions');
+    await mkdir(sessions);
+    const rolloutPath = path.join(sessions, `${threadId}.jsonl`);
+    const header = JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n';
+    await writeFile(rolloutPath, header);
+    const f = await managedFixture({ codexHome: home, persistInjectThenDropAck: true });
+    await f.client.connect();
+    await expect(f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context')).rejects.toBeInstanceOf(CodexContextUncertainError);
+    await writeFile(rolloutPath, header);
+    await f.client.connect();
+    await expect(f.client.injectContext(threadId, 'telegram-entry', 'Passive Telegram context', {
+      itemId: `rele-context-${createHash('sha256').update(JSON.stringify([threadId, 'telegram-entry'])).digest('hex').slice(0, 48)}`,
+      entries: [], reconcileOnly: true,
+    })).rejects.toBeInstanceOf(CodexContextUncertainError);
+    expect((await f.calls()).filter(call => call.method === 'thread/inject_items')).toHaveLength(1);
   });
 });
 
