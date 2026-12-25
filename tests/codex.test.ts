@@ -109,11 +109,11 @@ async function managedFixture(options: {
           break;
         case 'thread/read':
           if (message.params.threadId === 'fixture-release-now') send({ method: 'thread/closed', params: { threadId: released } });
-          reply({ thread: { ...thread, ...(options.persistInjectThenDropAck ? { path: `${process.env.CODEX_HOME}/sessions/${thread.id}.jsonl` } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
+          reply({ thread: { ...thread, ...(options.persistInjectThenDropAck ? { path: process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl' } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
           break;
         case 'thread/inject_items':
           if (options.persistInjectThenDropAck) {
-            appendFileSync(`${process.env.CODEX_HOME}/sessions/${thread.id}.jsonl`, JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\n');
+            appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\n');
             try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
           }
           if (options.dropInjectAck) process.exit(0);
