@@ -285,7 +285,7 @@ describe('durable Slack passive sync', () => {
     expect(f.codex.releaseThread).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps shared-server context pending until its durable receipt is confirmed', async () => {
+  it('keeps shared-server context uncertain until its durable receipt is confirmed', async () => {
     const f = fixture(); const entry = f.store.recordSlackMessage(f.message())!;
     await f.sync.backfill(); f.status.transport = 'proxy';
     f.codex.injectContext.mockRejectedValueOnce(new CodexContextUncertainError());

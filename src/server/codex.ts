@@ -132,19 +132,18 @@ export class CodexThreadBusyError extends Error {
   }
 }
 
-/** A mutating context RPC may have been accepted; retry only after receipt reconciliation. */
-export class CodexContextUncertainError extends Error {
-  readonly uncertain = true;
-  constructor() {
-    super('Codex не подтвердил сохранение фонового контекста; требуется сверка.');
-    this.name = 'CodexContextUncertainError';
-  }
-}
-
 // A dropped connection or timeout cannot establish whether a mutating RPC was accepted.
 export class CodexTransportError extends Error {
   readonly uncertain = true;
   constructor(message: string, readonly code?: string, readonly identityFailure?: 'server-id-changed' | 'target-generation-invalid' | 'server-generation-unconfirmed' | 'server-generation-changed' | 'terminal-ambiguous' | 'terminal-process-changed') { super(message); this.name = 'CodexTransportError'; }
+}
+
+/** A passive context RPC may have been accepted; retry only after receipt reconciliation. */
+export class CodexContextUncertainError extends CodexTransportError {
+  constructor(message = 'Codex не подтвердил сохранение фонового контекста; требуется сверка.') {
+    super(message, 'context-write-uncertain');
+    this.name = 'CodexContextUncertainError';
+  }
 }
 
 interface ConnectionFailure { code: string; message: string }
@@ -544,7 +543,7 @@ export class CodexClient extends EventEmitter {
       throw new CodexContextUncertainError();
     }
     try {
-      if (!await receipt()) throw new CodexContextUncertainError();
+      if (!await receipt()) throw new CodexContextUncertainError('Codex принял контекст, но сохранённая запись пока не подтверждена. Контекст остаётся в ожидании.');
     } catch (error) {
       if (error instanceof CodexContextUncertainError) throw error;
       throw new CodexContextUncertainError();

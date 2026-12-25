@@ -47,6 +47,7 @@ async function managedFixture(options: {
   contextQueue?: 'pending' | 'afterResume';
   dropInjectAck?: boolean;
   persistInjectThenDropAck?: boolean;
+  contextReceipts?: boolean;
   malformed?: boolean;
   diagnosticPid?: 'parent';
   terminals?: boolean;
@@ -60,6 +61,13 @@ async function managedFixture(options: {
   const executable = path.join(directory, 'codex.mjs');
   const log = path.join(directory, 'wire.jsonl');
   const backendPath = path.join(directory, 'backend.json');
+  const useContextReceipts = !!(options.contextReceipts || options.persistInjectThenDropAck);
+  const fixtureHome = options.codexHome ?? (useContextReceipts ? directory : undefined);
+  if (useContextReceipts) {
+    const sessions = path.join(fixtureHome!, 'sessions');
+    await mkdir(sessions, { recursive: true });
+    await writeFile(path.join(sessions, `${threadId}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+  }
   await writeFile(log, '');
   if (options.mutableTerminals) await writeFile(backendPath, JSON.stringify({ terminals: options.terminals ? [{ itemId:'fixture-command', processId:'1234' }] : [] }));
   await writeFile(executable, `
@@ -80,7 +88,7 @@ async function managedFixture(options: {
       switch (message.method) {
         case 'initialize':
           if (options.malformed) { writeSync(2, 'synthetic-secret-never-published\\n'); writeSync(1, 'malformed-json\\n'); break; }
-          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: options.persistInjectThenDropAck ? (process.platform === 'win32' ? 'windows' : 'unix') : 'fixture', platformOs: process.platform });
+          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: options.contextReceipts || options.persistInjectThenDropAck ? (process.platform === 'win32' ? 'windows' : 'unix') : 'fixture', platformOs: process.platform });
           break;
         case 'server/diagnostics': reply({ process: { id: options.diagnosticPid === 'parent' ? process.ppid : process.pid }, gauges: [] }); break;
         case 'thread/backgroundTerminals/list': reply({ data: terminals(), nextCursor: null }); break;
@@ -109,12 +117,14 @@ async function managedFixture(options: {
           break;
         case 'thread/read':
           if (message.params.threadId === 'fixture-release-now') send({ method: 'thread/closed', params: { threadId: released } });
-          reply({ thread: { ...thread, ...(options.persistInjectThenDropAck ? { path: process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl' } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
+          reply({ thread: { ...thread, ...(options.contextReceipts || options.persistInjectThenDropAck ? { path: process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl' } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
           break;
         case 'thread/inject_items':
-          if (options.persistInjectThenDropAck) {
+          if (options.contextReceipts || options.persistInjectThenDropAck) {
             appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\\n');
-            try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
+            if (options.persistInjectThenDropAck) {
+              try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
+            }
           }
           if (options.dropInjectAck) process.exit(0);
           reply({});
@@ -128,7 +138,7 @@ async function managedFixture(options: {
     recommendedManaged: { executable, transport: 'managed', endpoint: '' },
     issues: [{ code: 'desktop-stdio', message: 'Desktop has no listener' }],
   });
-  const client = new CodexClient({ transport: 'managed', executable: options.auto ? 'codex' : executable, codexHome: options.codexHome }, { discover, releaseTimeoutMs: options.releaseTimeoutMs });
+  const client = new CodexClient({ transport: 'managed', executable: options.auto ? 'codex' : executable, codexHome: fixtureHome }, { discover, releaseTimeoutMs: options.releaseTimeoutMs });
   cleanup.push(() => client.close());
   const records = async () => (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Rpc & { event?: string; argv?: string[]; home?: string; marker?: string; pid?: number });
   const calls = async () => (await records()).filter(row => row.method);
@@ -1153,7 +1163,7 @@ describe('Codex passive context', () => {
   });
 
   it.each(['0.163.0', '0.163.0-alpha.10.2'])('injects raw user context into the same idle writer on verified %s without creating a turn', async version => {
-    const f = await managedFixture({ version });
+    const f = await managedFixture({ version, contextReceipts: true });
     await f.client.connect();
     await f.client.injectContext(threadId, 'slack-entry', 'Passive Slack transcript');
     const calls = await f.calls();
@@ -1179,7 +1189,7 @@ describe('Codex passive context', () => {
   });
 
   it.each(['pending', 'afterResume'] as const)('does not inject when the native queue is %s', async contextQueue => {
-    const f = await managedFixture({ contextQueue });
+    const f = await managedFixture({ contextQueue, contextReceipts: true });
     await f.client.connect();
     await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toMatchObject({
       name: 'CodexThreadBusyError', threadId, reason: 'queued_input', message: expect.stringContaining('очереди Codex'),
@@ -1190,7 +1200,7 @@ describe('Codex passive context', () => {
   });
 
   it.each(['busy', 'notLoaded'] as const)('does not inject when the thread readiness is %s', async contextRead => {
-    const f = await managedFixture({ contextRead });
+    const f = await managedFixture({ contextRead, contextReceipts: true });
     await f.client.connect();
     await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toMatchObject({
       name: 'CodexThreadBusyError', threadId, reason: 'non_idle', message: expect.stringContaining('ещё не подтвердил'),
@@ -1199,7 +1209,7 @@ describe('Codex passive context', () => {
   });
 
   it('preserves the original writer ownership fence', async () => {
-    const f = await managedFixture({ resume: 'busy' });
+    const f = await managedFixture({ resume: 'busy', contextReceipts: true });
     await f.client.connect();
     await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toMatchObject({
       name: 'CodexThreadBusyError', threadId, reason: 'foreign_writer', message: expect.stringContaining('без выполняющейся задачи'),
@@ -1216,7 +1226,7 @@ describe('Codex passive context', () => {
   });
 
   it('classifies a lost passive-context ACK as uncertain and never replays inside CodexClient', async () => {
-    const f = await managedFixture({ dropInjectAck: true });
+    const f = await managedFixture({ dropInjectAck: true, contextReceipts: true });
     await f.client.connect();
     await expect(f.client.injectContext(threadId, 'entry', 'Context')).rejects.toBeInstanceOf(CodexContextUncertainError);
     await f.client.connect();
