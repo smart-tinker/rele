@@ -148,7 +148,7 @@ describe('Windows owned Job lifecycle', () => {
     expect(resolved).toBe(true);
     expect(f.callbacks.closed).toHaveBeenCalledOnce();
     expect(f.stdinEnd).toHaveBeenCalledOnce();
-    await expect(f.transport.send('{"id":2}')).rejects.toMatchObject({ code: 'connection-closed' });
+    await expect(f.transport.send('{"id":2}')).rejects.toMatchObject({ code: 'connection-closed', writeStarted: false });
   });
 
   it('accepts a guard that already confirmed an empty Job on natural root exit', async () => {

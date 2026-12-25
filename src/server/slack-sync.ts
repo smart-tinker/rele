@@ -1,4 +1,4 @@
-import { CodexThreadBusyError, type CodexClient } from './codex.js';
+import { CodexContextUncertainError, type CodexClient } from './codex.js';
 import { createHash } from 'node:crypto';
 import { ChannelError, type Channel } from './channels/common.js';
 import { Store, type SlackSyncEntry, type SlackSyncStream } from './store.js';
@@ -184,6 +184,7 @@ export class SlackSync {
         const current = this.store.getSlackSyncStream(stream.id);
         if (generation !== this.generation || this.getCodex() !== codex || !current || !this.ready(current, cutoff) ||
           this.store.activeRequests().some(request => request.conversationId === conversationId && request.status !== 'queued')) { failed = true; break; }
+        const reconcileOnly = candidate.state === 'uncertain';
         const entry = this.store.claimSlackSyncEntry(candidate.id);
         if (!entry) { failed = true; break; }
         owned.add(stream.codexThreadId);
@@ -193,12 +194,14 @@ export class SlackSync {
             entries: this.store.listSlackSyncReceiptEntries(entry.id).flatMap(alias => [
               { entryId: alias.id, text: quotedEntry(alias) }, { entryId: alias.id, text: legacyQuotedEntry(alias) },
             ]),
+            ...(reconcileOnly ? { reconcileOnly: true } : {}),
           });
           this.store.updateSlackSyncEntry(entry.id, { state: 'applied', error: undefined, retryAt: undefined });
           const current = this.store.getSlackSyncStream(stream.id);
           if (current && this.ready(current, cutoff)) this.store.updateSlackSyncStream(stream.id, { state: 'ready', error: undefined, retryAt: undefined });
         } catch (error) {
-          this.store.updateSlackSyncEntry(entry.id, { state: error instanceof CodexThreadBusyError ? 'pending' : 'uncertain',
+          const uncertain = reconcileOnly || error instanceof CodexContextUncertainError;
+          this.store.updateSlackSyncEntry(entry.id, { state: uncertain ? 'uncertain' : 'pending',
             error: errorMessage(error), retryAt: new Date(Date.now() + 5000).toISOString() });
           this.block(stream, errorMessage(error), 5000);
           failed = true; break;
