@@ -139,6 +139,35 @@ async function assertTaskEnabled(expected) {
 
 const installArguments = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
   `/DIR=${application}`, `/RELEDATADIR=${data}`, `/RELETASKNAME=${task}`, '/RELEPORT=0', `/RELECODEXHOME=${codexHome}`];
+function runSetupWithLockedSettings(extraArguments) {
+  const setupArguments = JSON.stringify([...installArguments, ...extraArguments]);
+  const lockedEnvironment = {
+    ...env,
+    RELE_SMOKE_INSTALLER: installer,
+    RELE_SMOKE_SETTINGS_PATH: path.join(application, 'rele-install.json'),
+    RELE_SMOKE_SETUP_ARGUMENTS: setupArguments,
+  };
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$settings = [IO.File]::Open($env:RELE_SMOKE_SETTINGS_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
+    "try {",
+    "  $setupArgs = @($env:RELE_SMOKE_SETUP_ARGUMENTS | ConvertFrom-Json)",
+    "  & $env:RELE_SMOKE_INSTALLER @setupArgs",
+    "  $setupExit = $LASTEXITCODE",
+    "} finally { $settings.Dispose() }",
+    "Write-Output ('RELE_SETUP_EXIT=' + $setupExit)",
+  ].join('\n');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', env: lockedEnvironment, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr || 'The controlled Setup failure harness did not complete.');
+  const match = /^RELE_SETUP_EXIT=(-?\d+)$/mu.exec(result.stdout.trim());
+  assert.ok(match, result.stdout || 'The controlled Setup failure did not report its exit code.');
+  const exitCode = Number(match[1]);
+  assert.notEqual(exitCode, 0, 'The held settings lock must fail Setup after preparation.');
+  return exitCode;
+}
 try {
   // A fixed AppId is deliberate; refuse to disturb any existing installation on a reused runner.
   assert.equal(powershell('Test-Path -LiteralPath $env:RELE_SMOKE_REGISTRY'), 'False', 'The CI user already has Rele installed.');
@@ -477,6 +506,36 @@ try {
   assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
   process.kill(sharedPid, 0);
   const upgradedSettings = await assertOwnedDesktopEnvironment();
+  console.log('Windows installer smoke: deferred rollback after preparation leaves Rele stopped');
+  console.log('RELE_CI_STAGE=installer-deferred-rollback');
+  const deferredFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
+  const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${path.join(temporary, 'deferred-rollback.log')}`]);
+  assert.notEqual(deferredFailureExit, 0);
+  const deferredFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !deferredFailureBackupsBefore.has(name));
+  assert.equal(deferredFailureBackups.length, 1, 'The failed Setup must have completed prepare-update and its backup.');
+  await assertTaskEnabled(false);
+  assert.equal(await exists(path.join(data, 'instance.json')), false, 'Deferred rollback must leave no active Rele instance.');
+  const deferredFailureBackup = path.join(data, 'backups', deferredFailureBackups[0]);
+  assert.equal(databaseDigest(path.join(data, 'rele.sqlite')), databaseDigest(path.join(deferredFailureBackup, 'rele.sqlite')));
+  assert.deepEqual(await readFile(path.join(data, 'config.json')), await readFile(path.join(deferredFailureBackup, 'config.json')));
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\\n');
+  run(launcher, ['start', '--quiet']);
+  await assertTaskEnabled(true);
+  instance = await ready(instance.pid);
+  await sharedBackendPid(codexFixture, sharedPid);
+
+  console.log('Windows installer smoke: non-deferred rollback restores its prior startup behavior');
+  console.log('RELE_CI_STAGE=installer-default-rollback');
+  const defaultFailurePid = instance.pid;
+  const defaultFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
+  const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${path.join(temporary, 'default-rollback.log')}`]);
+  assert.notEqual(defaultFailureExit, 0);
+  const defaultFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !defaultFailureBackupsBefore.has(name));
+  assert.equal(defaultFailureBackups.length, 1, 'The ordinary failed Setup must complete prepare-update and its backup.');
+  await assertTaskEnabled(true);
+  instance = await ready(defaultFailurePid);
+  await sharedBackendPid(codexFixture, sharedPid);
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\\n');
   assert.equal(upgradedSettings.CodexWebSocketOwnerDirectory, heldOwnerDirectory);
   assert.equal(await exists(path.join(heldOwnerDirectory, 'Rele.Process.exe')), true);
   assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
@@ -563,7 +622,7 @@ try {
     $_.Actions[0].Arguments -like 'desktop-check *'
   })).Count`);
   assert.equal(preflightTasks, '0', 'Completed and failed Desktop preflight tasks must be removed.');
-  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, deferredUpgrade: true, deferredPreflightUnchanged: true, explicitStartAfterDeferredUpgrade: true, defaultReinstallAutostart: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
+  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, deferredUpgrade: true, deferredPreflightUnchanged: true, deferredFailureRollbackStopped: true, defaultFailureRollbackRestored: true, explicitStartAfterDeferredUpgrade: true, defaultReinstallAutostart: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
   await writeFile(path.join(reportDirectory, 'installer-results.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
 } catch (error) {
@@ -684,3 +743,6 @@ try {
   else console.error(`Failed fixture files retained until runner disposal: ${temporary}`);
   console.log('Windows installer cleanup: complete');
 }
+
+
+
