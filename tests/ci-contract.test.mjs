@@ -65,48 +65,44 @@ test('release Desktop provenance pin rejects each changed attested field',()=>{
   assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_MISMATCH'});
  }
 });
-test('release-only Desktop pin command fails before any package binding and accepts only the exact pin',async()=>{
+test('Windows release bundle blocks absent or mismatched provenance before binding and leaves non-release bundles ungated',async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'rele-desktop-pin-'));
  const script=fileURLToPath(new URL('../scripts/ci.mjs',import.meta.url));
+ const platform=process.platform==='win32'?'windows':'linux';
+ const bundleVersion='0.1.1-rc.21';
+ const releaseRoot=path.join(root,'release');
  const baseEnv={...process.env,GITHUB_REPOSITORY:'smart-tinker/rele',GITHUB_SHA:sha,GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,
-  GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',RELE_RELEASE:'true'};
+  GITHUB_REF:'refs/heads/main',RUNNER_OS:'Windows'};
+ const invoke=(provenance,event='workflow_dispatch',release='true')=>{
+  const env={...baseEnv,GITHUB_EVENT_NAME:event,RELE_RELEASE:release};
+  if(provenance===undefined)delete env.RELE_DESKTOP_PROVENANCE;else env.RELE_DESKTOP_PROVENANCE=provenance;
+  return execFileSync(process.execPath,[script,'bundle'],{cwd:root,env,encoding:'utf8'});
+ };
  try {
-  await writeFile(path.join(root,'package.json'),JSON.stringify({version:'0.1.1-rc.21'}));
-  const invoke=value=>{
-   const env={...baseEnv};
-   if(value===undefined)delete env.RELE_DESKTOP_PROVENANCE;else env.RELE_DESKTOP_PROVENANCE=value;
-   return execFileSync(process.execPath,[script,'desktop-pin'],{cwd:root,env,encoding:'utf8'});
-  };
+  await writeFile(path.join(root,'package.json'),JSON.stringify({version:bundleVersion}));
+  await mkdir(releaseRoot);
+  for(const name of packageNames(platform,bundleVersion)) {
+   if(name.endsWith('.sha256')) {
+    const target=name.slice(0,-7),data=Buffer.from(target);
+    await writeFile(path.join(releaseRoot,name),createHash('sha256').update(data).digest('hex')+'  '+target+'\n');
+   } else await writeFile(path.join(releaseRoot,name),Buffer.from(name));
+  }
   for(const [value,marker] of [
    [undefined,'ERR_DESKTOP_PROVENANCE_UNAVAILABLE'],
    ['unavailable','ERR_DESKTOP_PROVENANCE_UNAVAILABLE'],
    [JSON.stringify({...pinnedDesktopProvenance,backendSha256:'0'.repeat(64)}),'ERR_DESKTOP_PROVENANCE_MISMATCH'],
   ]) {
    assert.throws(()=>invoke(value),error=>error.status===1&&String(error.stderr).includes(marker));
-   assert.deepEqual(await readdir(root),['package.json'],'A blocked pin must fail before creating a bundle directory.');
+   assert.deepEqual((await readdir(root)).sort(),['package.json','release'],'A blocked release must fail before creating ci-bundle.');
   }
-  assert.match(invoke(JSON.stringify(pinnedDesktopProvenance)),/DESKTOP_PROVENANCE_PIN=passed/u);
-  assert.deepEqual(await readdir(root),['package.json'],'The pin command must not bind or publish a package.');
+  invoke(JSON.stringify(pinnedDesktopProvenance));
+  const evidence=JSON.parse(await readFile(path.join(root,'ci-bundle','evidence.json'),'utf8'));
+  assert.equal(evidence.platform,platform);
+  assert.equal(evidence.version,bundleVersion);
+  await rm(path.join(root,'ci-bundle'),{recursive:true,force:true});
+  invoke(undefined,'pull_request','false');
+  assert.equal((await readdir(path.join(root,'ci-bundle'))).includes('evidence.json'),true,'Non-release bundle behavior must not require a Desktop pin.');
  } finally { await rm(root,{recursive:true,force:true}); }
-});
-test('Windows release pin gate is wired before package binding and does not gate ordinary provenance discovery',async()=>{
- const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
- const desktopScript=await readFile(new URL('../scripts/windows/ci-desktop-subcommand.ps1',import.meta.url),'utf8');
- const discovery=workflow.indexOf('id: desktop_provenance_contract');
- const pin=workflow.indexOf('id: desktop_pin');
- const requireChecks=workflow.indexOf('name: Require every applicable check');
- const bind=workflow.indexOf('name: Bind packages to this verified commit and run');
- const attest=workflow.indexOf('name: Attest the exact verified build bytes');
- const upload=workflow.indexOf('name: Upload verified packages directly to the prepared draft');
- assert.ok(discovery>=0&&pin>discovery&&requireChecks>pin&&bind>requireChecks&&attest>bind&&upload>attest,'Release pin gate must follow normal discovery and precede binding, attestation, and upload.');
- assert.match(workflow.slice(discovery,pin),/if: runner.os == 'Windows'/u,'Ordinary Windows discovery remains enabled outside the release gate.');
- const gate=workflow.slice(pin,requireChecks);
- assert.match(gate,/if: github.event_name == 'workflow_dispatch' && inputs.release && runner.os == 'Windows'/u);
- assert.match(gate,/RELE_RELEASE:s*${{ inputs.release }}/u);
- assert.match(gate,/RELE_DESKTOP_PROVENANCE:s*${{ steps.desktop.outputs.desktopProvenance }}/u);
- assert.match(gate,/run: node scripts/ci.mjs desktop-pin/u);
- assert.match(workflow,/runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.release && 'desktop_pin'/u,'The required-step gate must reject a skipped release pin check.');
- assert.match(desktopScript,/desktopProvenance=/u,'The verified Desktop tuple must be passed from the owner step to the release gate.');
 });
 test('stable final version prepares as a non-prerelease draft through the fake API',async()=>{
  const stable={...candidate,version:'0.1.1'},f=await releaseBackend('/unused',stable);
