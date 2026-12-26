@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { access, chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { downloadNodeLicense } from './package-license.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,12 +54,11 @@ await copyFile(process.execPath, nodeBinary);
 if (process.platform !== 'win32') await chmod(nodeBinary, 0o755);
 
 const licenseUrl = `https://raw.githubusercontent.com/nodejs/node/v${nodeVersion}/LICENSE`;
-const licenseResponse = await fetch(licenseUrl);
-if (!licenseResponse.ok) throw new Error(`Node license download failed: HTTP ${licenseResponse.status}.`);
-const license = Buffer.from(await licenseResponse.arrayBuffer());
-if (createHash('sha256').update(license).digest('hex') !== '148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5') {
-  throw new Error('The official Node license did not match the reviewed version.');
-}
+const license = await downloadNodeLicense({
+  fetchImpl: fetch,
+  url: licenseUrl,
+  expectedSha256: '148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5',
+});
 await writeFile(path.join(stage, 'runtime/LICENSE'), license);
 run(process.execPath, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: stage });
 
