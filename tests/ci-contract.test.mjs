@@ -1487,8 +1487,8 @@ test('Desktop provenance record is bound to a verified package and one exact bac
  const wrapper=await readFile(new URL('../scripts/windows/ci-desktop-subcommand.ps1',import.meta.url),'utf8');
  const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
  assert.match(wrapper,/function Get-ReleCiDesktopProvenanceRecord/u);
- assert.match(wrapper,/Get-AuthenticodeSignature[\s\S]{0,120}\$PackagePath/u);
- assert.match(wrapper,/Get-FileHash[\s\S]{0,120}\$PackagePath/u);
+ assert.match(wrapper,/Get-AuthenticodeSignature[\s\S]{0,120}\$packageFullPath/u);
+ assert.match(wrapper,/Get-FileHash[\s\S]{0,120}\$packageFullPath/u);
  assert.ok(wrapper.includes('app/resources/codex.exe'));
  assert.ok(wrapper.includes('RELE_DESKTOP_PROVENANCE='));
  assert.match(workflow,/PackagePath \(Join-Path \$desktopRoot 'downloads\/ChatGPT-x64\.msix'\)/u);
