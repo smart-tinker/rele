@@ -76,8 +76,8 @@ test('Windows release bundle blocks absent or mismatched provenance before bindi
   GITHUB_REF:'refs/heads/main'};
  const invoke=(provenance,event='workflow_dispatch',release='true',runner='Windows')=>{
   const env={...baseEnv,GITHUB_EVENT_NAME:event};
-  if(release===undefined)delete env.RELE_RELEASE;else env.RELE_RELEASE=release;
-  if(runner===undefined)delete env.RUNNER_OS;else env.RUNNER_OS=runner;
+  if(release===null)delete env.RELE_RELEASE;else env.RELE_RELEASE=release;
+  if(runner===null)delete env.RUNNER_OS;else env.RUNNER_OS=runner;
   if(provenance===undefined)delete env.RELE_DESKTOP_PROVENANCE;else env.RELE_DESKTOP_PROVENANCE=provenance;
   return execFileSync(process.execPath,[script,'bundle'],{cwd:root,env,encoding:'utf8'});
  };
@@ -100,8 +100,8 @@ test('Windows release bundle blocks absent or mismatched provenance before bindi
   }
   const blockedMissingFlags=[];
   for(const [label,release,runner,marker] of [
-   ['missing RELE_RELEASE',undefined,'Windows','Windows release bundle requires RELE_RELEASE=true'],
-   ['missing RUNNER_OS','true',undefined,'Windows release bundle requires RUNNER_OS=Windows'],
+   ['missing RELE_RELEASE',null,'Windows','Windows release bundle requires RELE_RELEASE=true'],
+   ['missing RUNNER_OS','true',null,'Windows release bundle requires RUNNER_OS=Windows'],
   ]) {
    let error;
    try { invoke(JSON.stringify(pinnedDesktopProvenance),'workflow_dispatch',release,runner); } catch (caught) { error=caught; }
