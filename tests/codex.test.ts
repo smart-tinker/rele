@@ -61,9 +61,8 @@ async function managedFixture(options: {
   const executable = path.join(directory, 'codex.mjs');
   const log = path.join(directory, 'wire.jsonl');
   const backendPath = path.join(directory, 'backend.json');
-  const useContextReceipts = !!(options.contextReceipts || options.persistInjectThenDropAck);
-  const fixtureHome = options.codexHome ?? (useContextReceipts ? directory : undefined);
-  if (useContextReceipts) {
+  const fixtureHome = options.codexHome ?? directory;
+  {
     const sessions = path.join(fixtureHome!, 'sessions');
     await mkdir(sessions, { recursive: true });
     await writeFile(path.join(sessions, `${threadId}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
@@ -88,7 +87,7 @@ async function managedFixture(options: {
       switch (message.method) {
         case 'initialize':
           if (options.malformed) { writeSync(2, 'synthetic-secret-never-published\\n'); writeSync(1, 'malformed-json\\n'); break; }
-          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: options.contextReceipts || options.persistInjectThenDropAck ? (process.platform === 'win32' ? 'windows' : 'unix') : 'fixture', platformOs: process.platform });
+          reply({ userAgent: 'rele/' + (options.version || '0.163.0') + ' (Fixture)', codexHome: process.env.CODEX_HOME || ${JSON.stringify(directory)}, platformFamily: process.platform === 'win32' ? 'windows' : 'unix', platformOs: process.platform === 'win32' ? 'windows' : process.platform });
           break;
         case 'server/diagnostics': reply({ process: { id: options.diagnosticPid === 'parent' ? process.ppid : process.pid }, gauges: [] }); break;
         case 'thread/backgroundTerminals/list': reply({ data: terminals(), nextCursor: null }); break;
@@ -117,15 +116,13 @@ async function managedFixture(options: {
           break;
         case 'thread/read':
           if (message.params.threadId === 'fixture-release-now') send({ method: 'thread/closed', params: { threadId: released } });
-          reply({ thread: { ...thread, ...(options.contextReceipts || options.persistInjectThenDropAck ? { path: process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl' } : {}), id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
+          reply({ thread: { ...thread, ...{ path: process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl' }, id: options.contextRead === 'wrong' ? 'unexpected-context-thread' : thread.id, status: { type: options.contextRead === 'busy' ? 'active' : options.contextRead === 'notLoaded' ? 'notLoaded' : 'idle' } } });
           break;
         case 'thread/inject_items':
-          if (options.contextReceipts || options.persistInjectThenDropAck) {
-            appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\\n');
-            if (options.persistInjectThenDropAck) {
+          appendFileSync(process.env.CODEX_HOME + '/sessions/' + thread.id + '.jsonl', JSON.stringify({ type: 'response_item', payload: message.params.items[0] }) + '\\n');
+          if (options.persistInjectThenDropAck) {
               try { closeSync(openSync(backendPath + '.inject-ack-dropped', 'wx')); process.exit(0); } catch {}
             }
-          }
           if (options.dropInjectAck) process.exit(0);
           reply({});
           break;
