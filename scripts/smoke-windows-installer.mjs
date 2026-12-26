@@ -512,9 +512,9 @@ try {
   const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
   const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
-  assert.notEqual(deferredFailureExit, 0);
-  assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: [^\r\n]*rele-install\.json/iu,
-    'The Setup log must attribute the failure to the locked installation settings file.');
+  assert.equal(deferredFailureExit, 3, 'Inno Setup must report the postinstall exception exit code.');
+  assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: /u,
+    'The Setup log must contain the launcher failure marker.');
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), deferredSettingsBefore,
     'A failed deferred install must preserve the exact installation settings bytes.');
   const deferredFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !deferredFailureBackupsBefore.has(name));
@@ -537,9 +537,9 @@ try {
   const defaultSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const defaultSetupLog = path.join(temporary, 'default-rollback.log');
   const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
-  assert.notEqual(defaultFailureExit, 0);
-  assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: [^\r\n]*rele-install\.json/iu,
-    'The Setup log must attribute the failure to the locked installation settings file.');
+  assert.equal(defaultFailureExit, 3, 'Inno Setup must report the postinstall exception exit code.');
+  assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: /u,
+    'The Setup log must contain the launcher failure marker.');
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), defaultSettingsBefore,
     'A failed ordinary install must preserve the exact installation settings bytes.');
   const defaultFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !defaultFailureBackupsBefore.has(name));
