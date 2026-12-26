@@ -94,6 +94,11 @@ jobs:
         run: python tests/ci-cleanup-diagnostics.py
       - run: node --test tests/ci-contract.test.mjs tests/managed-probe-wait.node.mjs tests/windows-sweep-contract.test.mjs
         id: ci_contract
+      - name: Verify the bounded Desktop provenance record
+        id: desktop_provenance_contract
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/desktop-provenance-record.behavior.ps1
       - run: npm test
         id: unit
       - run: npm run build
@@ -235,7 +240,7 @@ jobs:
         if: always()
         env:
           STEPS: ${{ toJSON(steps) }}
-          REQUIRED: install types ci_contract unit build browser_install browser ui cleanup_diagnostics ${{ env.FULL == 'true' && 'fixture native_controls package protocol managed voice_fixture' || '' }} ${{ env.FULL == 'true' && runner.os == 'Linux' && 'debian shared voice_linux' || '' }} ${{ env.FULL == 'true' && runner.os == 'Windows' && 'cleanup desktop desktop_provision standard_user sweep_gate voice_windows' || '' }}
+          REQUIRED: install types ci_contract unit build browser_install browser ui cleanup_diagnostics ${{ runner.os == 'Windows' && 'desktop_provenance_contract' || '' }} ${{ env.FULL == 'true' && 'fixture native_controls package protocol managed voice_fixture' || '' }} ${{ env.FULL == 'true' && runner.os == 'Linux' && 'debian shared voice_linux' || '' }} ${{ env.FULL == 'true' && runner.os == 'Windows' && 'cleanup desktop desktop_provision standard_user sweep_gate voice_windows' || '' }}
         run: node scripts/ci.mjs steps
       - name: Bind packages to this verified commit and run
         if: github.event_name == 'workflow_dispatch' && inputs.release
