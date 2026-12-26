@@ -509,8 +509,14 @@ try {
   console.log('Windows installer smoke: deferred rollback after preparation leaves Rele stopped');
   console.log('RELE_CI_STAGE=installer-deferred-rollback');
   const deferredFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
-  const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${path.join(temporary, 'deferred-rollback.log')}`]);
+  const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
+  const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
+  const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
   assert.notEqual(deferredFailureExit, 0);
+  assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: [^\r\n]*rele-install\.json/iu,
+    'The Setup log must attribute the failure to the locked installation settings file.');
+  assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), deferredSettingsBefore,
+    'A failed deferred install must preserve the exact installation settings bytes.');
   const deferredFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !deferredFailureBackupsBefore.has(name));
   assert.equal(deferredFailureBackups.length, 1, 'The failed Setup must have completed prepare-update and its backup.');
   await assertTaskEnabled(false);
@@ -528,8 +534,14 @@ try {
   console.log('RELE_CI_STAGE=installer-default-rollback');
   const defaultFailurePid = instance.pid;
   const defaultFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
-  const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${path.join(temporary, 'default-rollback.log')}`]);
+  const defaultSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
+  const defaultSetupLog = path.join(temporary, 'default-rollback.log');
+  const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
   assert.notEqual(defaultFailureExit, 0);
+  assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: [^\r\n]*rele-install\.json/iu,
+    'The Setup log must attribute the failure to the locked installation settings file.');
+  assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), defaultSettingsBefore,
+    'A failed ordinary install must preserve the exact installation settings bytes.');
   const defaultFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !defaultFailureBackupsBefore.has(name));
   assert.equal(defaultFailureBackups.length, 1, 'The ordinary failed Setup must complete prepare-update and its backup.');
   await assertTaskEnabled(true);
