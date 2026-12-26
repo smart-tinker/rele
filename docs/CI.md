@@ -50,7 +50,7 @@ Dependabot отдельно открывает еженедельные PR дл�
 и dependency review: это отдельные обязательные checks. Активный ruleset защищает
 `main` от удаления и force-push, требует разрешения review threads и успешных
 `CI gate`, `CodeQL` и `Dependency review` от GitHub Actions на актуальной ветке
-(сверено с GitHub 2026-11-14).
+(сверено с GitHub 2026-12-25).
 
 Версии Codex берутся из `SUPPORTED_CODEX_VERSIONS`, отдельного списка в YAML нет.
 Фикстуры используют изолированные профили и подменённый model endpoint; реальные
