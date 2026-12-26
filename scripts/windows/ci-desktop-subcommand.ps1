@@ -21,12 +21,10 @@ function Get-ReleCiDesktopProvenanceRecord {
         $signerThumbprint = $ActualSignerThumbprint.ToLowerInvariant()
         $reportedSignerThumbprint = ([string]$signature.signerThumbprint).ToLowerInvariant()
         $safeNamePattern = '^[\p{L}\p{N} .,_=()+\-]{1,256}$'
-        if ($signerSubject -cne $reportedSignerSubject -or $signerSubject -notmatch $safeNamePattern
-            -or $signerThumbprint -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $signerThumbprint -cne $reportedSignerThumbprint) { return $null }
+        if ($signerSubject -cne $reportedSignerSubject -or $signerSubject -notmatch $safeNamePattern -or $signerThumbprint -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $signerThumbprint -cne $reportedSignerThumbprint) { return $null }
         $publisher = [string]$identity.publisher
         $packageVersion = [string]$identity.version
-        if ($identity.name -notin @('OpenAI.Codex', 'OpenAI.ChatGPT') -or [string]$identity.architecture -cne 'x64'
-            -or $publisher -notmatch $safeNamePattern -or $packageVersion.Length -gt 64 -or $packageVersion -notmatch '^\d+(?:\.\d+){3}$') { return $null }
+        if ($identity.name -notin @('OpenAI.Codex', 'OpenAI.ChatGPT') -or [string]$identity.architecture -cne 'x64' -or $publisher -notmatch $safeNamePattern -or $packageVersion.Length -gt 64 -or $packageVersion -notmatch '^\d+(?:\.\d+){3}$') { return $null }
         $backendVersion = [string]$Report.backendVersion
         if ($backendVersion.Length -gt 64 -or $backendVersion -notmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') { return $null }
         $backends = @($Report.inventory | Where-Object { $_.path -is [string] -and $_.path -ieq 'app/resources/codex.exe' })
