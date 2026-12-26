@@ -65,7 +65,7 @@ test('release Desktop provenance pin rejects each changed attested field',()=>{
   assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_MISMATCH'});
  }
 });
-test('Windows release bundle blocks absent or mismatched provenance before binding and leaves non-release bundles ungated',async t=>{
+test('Windows release bundle blocks absent or mismatched provenance before binding',async t=>{
  if(process.platform!=='win32') { t.skip('exercise the Windows bundle gate on the actual Windows runner'); return; }
  const root=await mkdtemp(path.join(tmpdir(),'rele-desktop-pin-'));
  const script=fileURLToPath(new URL('../scripts/ci.mjs',import.meta.url));
@@ -114,9 +114,6 @@ test('Windows release bundle blocks absent or mismatched provenance before bindi
   const evidence=JSON.parse(await readFile(path.join(root,'ci-bundle','evidence.json'),'utf8'));
   assert.equal(evidence.platform,platform);
   assert.equal(evidence.version,bundleVersion);
-  await rm(path.join(root,'ci-bundle'),{recursive:true,force:true});
-  invoke(undefined,'pull_request','false');
-  assert.equal((await readdir(path.join(root,'ci-bundle'))).includes('evidence.json'),true,'Non-release bundle behavior must not require a Desktop pin.');
  } finally { await rm(root,{recursive:true,force:true}); }
 });
 test('stable final version prepares as a non-prerelease draft through the fake API',async()=>{

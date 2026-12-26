@@ -21,9 +21,15 @@ if(command==='steps') {
  const candidate={repository,version,commit:env.GITHUB_SHA,runId:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT};
  const platform=process.platform==='win32'?'windows':'linux';
  if(command==='bundle') {
-  if(env.RELE_RELEASE==='true' && env.RUNNER_OS==='Windows') {
-   assert.equal(env.GITHUB_EVENT_NAME,'workflow_dispatch','Desktop provenance gate is release-only.');
-   assert.equal(env.GITHUB_REF,'refs/heads/main','Desktop provenance gate only accepts a main release dispatch.');
+  if(env.RELE_RELEASE==='true') {
+   assert.equal(env.GITHUB_EVENT_NAME,'workflow_dispatch','Release bundle requires a workflow dispatch.');
+   assert.equal(env.GITHUB_REF,'refs/heads/main','Release bundle only accepts a main dispatch.');
+  }
+  if(process.platform==='win32') {
+   assert.equal(env.GITHUB_EVENT_NAME,'workflow_dispatch','Windows bundle only accepts a release dispatch.');
+   assert.equal(env.GITHUB_REF,'refs/heads/main','Windows bundle only accepts a main release dispatch.');
+   assert.equal(env.RELE_RELEASE,'true','Windows release bundle requires RELE_RELEASE=true.');
+   assert.equal(env.RUNNER_OS,'Windows','Windows release bundle requires RUNNER_OS=Windows.');
    assertDesktopProvenancePin(env.RELE_DESKTOP_PROVENANCE);
   }
   await mkdir('ci-bundle',{recursive:false});
