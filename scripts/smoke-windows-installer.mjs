@@ -140,19 +140,91 @@ async function assertTaskEnabled(expected) {
 
 const installArguments = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
   `/DIR=${application}`, `/RELEDATADIR=${data}`, `/RELETASKNAME=${task}`, '/RELEPORT=0', `/RELECODEXHOME=${codexHome}`];
+function waitForLockToken(holder, closeState, token, timeoutMs) {
+  return new Promise(resolve => {
+    let buffer = '';
+    let settled = false;
+    let timer;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      holder.stdout.removeListener('data', onData);
+      holder.removeListener('close', onClose);
+      holder.removeListener('error', onError);
+      resolve(outcome);
+    };
+    const onData = chunk => {
+      buffer = (buffer + chunk).slice(-256);
+      if (buffer.includes(token)) finish({ kind: 'token' });
+    };
+    const onClose = (code, signal) => finish({ kind: 'closed', code, signal });
+    const onError = () => finish({ kind: 'error' });
+    timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+    if (closeState.value) { finish(closeState.value); return; }
+    holder.stdout.on('data', onData);
+    holder.once('close', onClose);
+    holder.once('error', onError);
+  });
+}
+
+function waitForLockHolderClose(closeState, timeoutMs) {
+  if (closeState.value) return Promise.resolve(closeState.value);
+  return new Promise(resolve => {
+    let settled = false;
+    let timer;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+    closeState.promise.then(finish);
+  });
+}
+
+async function stopLockHolder(holder, closeState) {
+  let outcome = await waitForLockHolderClose(closeState, 5000);
+  if (outcome.kind === 'closed') return outcome;
+  try { holder.kill(); } catch {}
+  return await waitForLockHolderClose(closeState, 5000);
+}
+
+async function releaseLockHolder(holder, closeState) {
+  let inputError = false;
+  const onInputError = () => { inputError = true; };
+  holder.stdin.on('error', onInputError);
+  const ack = await waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=closed', 5000);
+  try {
+    if (holder.exitCode !== null || holder.signalCode !== null || holder.stdin.destroyed) inputError = true;
+    else holder.stdin.end('RELE_SETTINGS_LOCK=release' + String.fromCharCode(10));
+  } catch { inputError = true; }
+  const ackOutcome = await ack;
+  const closed = await stopLockHolder(holder, closeState);
+  holder.stdin.removeListener('error', onInputError);
+  if (closed.kind !== 'closed') return { kind: 'lock-holder-close-unconfirmed' };
+  if (inputError) return { kind: 'lock-holder-release-write-failed' };
+  if (ackOutcome.kind !== 'token') return { kind: 'lock-holder-ack-missing' };
+  if (closed.code !== 0 || closed.signal !== null) return { kind: 'lock-holder-nonnormal-exit' };
+  return { kind: 'lock-holder-confirmed' };
+}
+
 async function runSetupWithLockedSettings(extraArguments) {
-  const lockedEnvironment = {
-    ...env,
-    RELE_SMOKE_SETTINGS_PATH: path.join(application, 'rele-install.json'),
-  };
+  const lockedEnvironment = { ...env, RELE_SMOKE_SETTINGS_PATH: path.join(application, 'rele-install.json') };
   const lockScript = [
     "$ErrorActionPreference = 'Stop'",
-    "$settings = [IO.File]::Open($env:RELE_SMOKE_SETTINGS_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
-    "[Console]::Out.WriteLine('RELE_SETTINGS_LOCK=ready')",
-    "[Console]::Out.Flush()",
-    "[Console]::In.ReadLine() | Out-Null",
-    "$settings.Dispose()",
-  ].join('\\n');
+    "$settings = $null",
+    "try {",
+    "  $settings = [IO.File]::Open($env:RELE_SMOKE_SETTINGS_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
+    "  [Console]::Out.WriteLine('RELE_SETTINGS_LOCK=ready')",
+    "  [Console]::Out.Flush()",
+    "  $releaseToken = [Console]::In.ReadLine()",
+    "  if ($releaseToken -cne 'RELE_SETTINGS_LOCK=release') { throw 'Invalid lock release token.' }",
+    "  [Console]::Out.WriteLine('RELE_SETTINGS_LOCK=closed')",
+    "  [Console]::Out.Flush()",
+    "} finally { if ($settings) { $settings.Dispose() } }",
+  ].join('\n');
   let holder;
   try {
     holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lockScript], {
@@ -161,48 +233,40 @@ async function runSetupWithLockedSettings(extraArguments) {
   } catch {
     return { kind: 'lock-holder-start-failed' };
   }
-  const lockReady = await new Promise(resolve => {
-    let buffer = '';
-    let settled = false;
-    const finish = outcome => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(outcome);
-    };
-    const timer = setTimeout(() => finish({ kind: 'lock-holder-ready-timeout' }), 30_000);
-    holder.stdout.setEncoding('utf8');
-    holder.stdout.on('data', chunk => {
-      buffer = (buffer + chunk).slice(-128);
-      if (buffer.split(/\\r?\\n/u).includes('RELE_SETTINGS_LOCK=ready')) finish({ kind: 'ready' });
+  holder.stdout.setEncoding('utf8');
+  const closeState = { value: null };
+  closeState.promise = new Promise(resolve => {
+    holder.once('close', (code, signal) => {
+      closeState.value = { kind: 'closed', code, signal };
+      resolve(closeState.value);
     });
-    holder.once('error', () => finish({ kind: 'lock-holder-start-failed' }));
-    holder.once('close', () => finish({ kind: 'lock-holder-exited-before-ready' }));
   });
-  if (lockReady.kind !== 'ready') {
-    if (holder.exitCode === null && holder.signalCode === null) {
-      try { holder.kill(); } catch {}
-      await Promise.race([once(holder, 'close').catch(() => {}), delay(5000)]);
-    }
-    return lockReady;
+  const ready = await waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=ready', 30_000);
+  if (ready.kind !== 'token') {
+    const closed = await stopLockHolder(holder, closeState);
+    if (closed.kind !== 'closed') return { kind: 'lock-holder-close-unconfirmed' };
+    if (ready.kind === 'error') return { kind: 'lock-holder-start-failed' };
+    if (ready.kind === 'closed') return { kind: 'lock-holder-exited-before-ready' };
+    return { kind: 'lock-holder-ready-timeout' };
   }
+  if (closeState.value) return { kind: 'lock-holder-exited-before-setup' };
+  let setupOutcome;
   try {
     const result = spawnSync(installer, [...installArguments, ...extraArguments], {
       env, windowsHide: true, timeout: 120_000, stdio: 'ignore',
     });
-    if (result.pid === undefined) return { kind: 'setup-start-failed' };
-    if (result.error || result.status === null) return { kind: 'setup-exit-unavailable' };
-    if (result.status === 0) return { kind: 'setup-exit-zero' };
-    return { kind: 'setup-exit-nonzero', exitCode: result.status };
-  } finally {
-    if (holder.exitCode === null && holder.signalCode === null) {
-      try { holder.stdin.end('\\n'); } catch {}
-      await Promise.race([once(holder, 'close').catch(() => {}), delay(5000)]);
-    }
-    if (holder.exitCode === null && holder.signalCode === null) {
-      try { holder.kill(); } catch {}
-    }
+    if (result.pid === undefined || result.pid === null) setupOutcome = { kind: 'setup-start-failed' };
+    else if (result.error || result.status === null) setupOutcome = { kind: 'setup-exit-unavailable' };
+    else if (result.status === 0) setupOutcome = { kind: 'setup-exit-zero' };
+    else setupOutcome = { kind: 'setup-exit-nonzero', exitCode: result.status };
+  } catch {
+    setupOutcome = { kind: 'setup-start-failed' };
   }
+  let lockOutcome;
+  try { lockOutcome = await releaseLockHolder(holder, closeState); }
+  catch { lockOutcome = { kind: 'lock-holder-close-unconfirmed' }; }
+  if (lockOutcome.kind !== 'lock-holder-confirmed') return lockOutcome;
+  return setupOutcome;
 }
 try {
   // A fixed AppId is deliberate; refuse to disturb any existing installation on a reused runner.
