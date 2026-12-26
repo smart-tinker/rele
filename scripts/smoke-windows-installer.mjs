@@ -42,6 +42,7 @@ let sharedPid;
 let heldAdapter;
 let heldOwnerDirectory;
 let fixturePanelToken;
+let failureCheck = 'outside-deferred-checks';
 let failed = false;
 
 function run(command, args, options = {}) {
@@ -511,24 +512,38 @@ try {
   const deferredFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
   const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
+  failureCheck = 'deferred-setup-run';
   const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
+  failureCheck = 'deferred-exit';
   assert.equal(deferredFailureExit, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
+  failureCheck = 'deferred-launcher-marker';
   assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: /u,
     'The Setup log must contain the launcher failure marker.');
+  failureCheck = 'deferred-settings-bytes';
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), deferredSettingsBefore,
     'A failed deferred install must preserve the exact installation settings bytes.');
+  failureCheck = 'deferred-backup-count';
   const deferredFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !deferredFailureBackupsBefore.has(name));
   assert.equal(deferredFailureBackups.length, 1, 'The failed Setup must have completed prepare-update and its backup.');
+  failureCheck = 'deferred-task-disabled';
   await assertTaskEnabled(false);
+  failureCheck = 'deferred-instance-absent';
   assert.equal(await exists(path.join(data, 'instance.json')), false, 'Deferred rollback must leave no active Rele instance.');
   const deferredFailureBackup = path.join(data, 'backups', deferredFailureBackups[0]);
+  failureCheck = 'deferred-database-preserved';
   assert.equal(databaseDigest(path.join(data, 'rele.sqlite')), databaseDigest(path.join(deferredFailureBackup, 'rele.sqlite')));
+  failureCheck = 'deferred-config-preserved';
   assert.deepEqual(await readFile(path.join(data, 'config.json')), await readFile(path.join(deferredFailureBackup, 'config.json')));
+  failureCheck = 'deferred-user-data-preserved';
   assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
+  failureCheck = 'deferred-recovery-start';
   run(launcher, ['start', '--quiet']);
+  failureCheck = 'deferred-task-reenabled';
   await assertTaskEnabled(true);
+  failureCheck = 'deferred-recovery-ready';
   instance = await ready(instance.pid);
   await sharedBackendPid(codexFixture, sharedPid);
+  failureCheck = 'outside-deferred-checks';
 
   console.log('Windows installer smoke: non-deferred rollback restores its prior startup behavior');
   console.log('RELE_CI_STAGE=installer-default-rollback');
@@ -704,6 +719,7 @@ try {
     } catch { evidence.native = { receipt: 'unavailable' }; }
   }
   await writeFile(path.join(reportDirectory, 'installer-failure-results.json'), JSON.stringify(evidence, null, 2) + '\n');
+  if (failureCheck !== 'outside-deferred-checks') console.log('RELE_CI_STAGE=installer-deferred-check-' + failureCheck);
   console.error(JSON.stringify(evidence));
   throw error;
 } finally {
