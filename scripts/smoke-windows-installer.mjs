@@ -518,7 +518,7 @@ try {
   const deferredFailureBackup = path.join(data, 'backups', deferredFailureBackups[0]);
   assert.equal(databaseDigest(path.join(data, 'rele.sqlite')), databaseDigest(path.join(deferredFailureBackup, 'rele.sqlite')));
   assert.deepEqual(await readFile(path.join(data, 'config.json')), await readFile(path.join(deferredFailureBackup, 'config.json')));
-  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\\n');
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
   run(launcher, ['start', '--quiet']);
   await assertTaskEnabled(true);
   instance = await ready(instance.pid);
@@ -535,7 +535,7 @@ try {
   await assertTaskEnabled(true);
   instance = await ready(defaultFailurePid);
   await sharedBackendPid(codexFixture, sharedPid);
-  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\\n');
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
   assert.equal(upgradedSettings.CodexWebSocketOwnerDirectory, heldOwnerDirectory);
   assert.equal(await exists(path.join(heldOwnerDirectory, 'Rele.Process.exe')), true);
   assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
@@ -743,6 +743,4 @@ try {
   else console.error(`Failed fixture files retained until runner disposal: ${temporary}`);
   console.log('Windows installer cleanup: complete');
 }
-
-
 
