@@ -58,4 +58,50 @@ Assert-Null (Get-FixtureRecord $bad) 'Ambiguous backend rows must not produce a 
 $bad = New-ProvenanceFixture; $bad.inventory[0].sha256 = 'not-a-digest'
 Assert-Null (Get-FixtureRecord $bad) 'A malformed backend SHA-256 must not be emitted.'
 
+$hadRunnerTemp = Test-Path Env:RUNNER_TEMP
+$hadGithubOutput = Test-Path Env:GITHUB_OUTPUT
+$previousRunnerTemp = $env:RUNNER_TEMP
+$previousGithubOutput = $env:GITHUB_OUTPUT
+$provenanceRoot = Join-Path ([IO.Path]::GetTempPath()) ('rele-desktop-provenance-' + [Guid]::NewGuid().ToString('N'))
+try {
+    [IO.Directory]::CreateDirectory($provenanceRoot) | Out-Null
+    $downloads = Join-Path $provenanceRoot 'downloads'
+    [IO.Directory]::CreateDirectory($downloads) | Out-Null
+    $packagePath = Join-Path $downloads 'ChatGPT-x64.msix'
+    $reportPath = Join-Path $provenanceRoot 'desktop-package-inventory.json'
+    $outputPath = Join-Path $provenanceRoot 'github-output.txt'
+    [IO.File]::WriteAllText($packagePath, 'synthetic signed package bytes')
+    $probeReport = New-ProvenanceFixture
+    $probeReport.backendExecuted = $false
+    $probeReport.backendExitCode = 0
+    [IO.File]::WriteAllText($reportPath, ($probeReport | ConvertTo-Json -Depth 6))
+    [IO.File]::WriteAllText($outputPath, '')
+    $env:RUNNER_TEMP = $provenanceRoot
+    $env:GITHUB_OUTPUT = $outputPath
+    function Get-AuthenticodeSignature {
+        param([string]$LiteralPath)
+        return [pscustomobject]@{
+            Status = 'Valid'
+            SignerCertificate = [pscustomobject]@{ Subject = 'CN=OpenAI, O=OpenAI, C=US'; Thumbprint = ('c' * 40) }
+        }
+    }
+    function Get-FileHash {
+        param([string]$LiteralPath, [string]$Algorithm)
+        return [pscustomobject]@{ Hash = ('a' * 64) }
+    }
+    $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath $reportPath -PackagePath $packagePath -Command {
+        $global:LASTEXITCODE = 0
+    }
+    Assert-True ($exitCode -eq 0) 'A verified probe must finish successfully.'
+    $output = Get-Content -LiteralPath $outputPath -Raw
+    Assert-True ($output.StartsWith('desktopProvenance=')) 'The verified tuple must be passed through GITHUB_OUTPUT.'
+    $gateRecord = $output.Substring('desktopProvenance='.Length).Trim() | ConvertFrom-Json
+    Assert-True ($gateRecord.backendSha256 -ceq ('b' * 64)) 'The emitted tuple must retain the verified backend digest.'
+    Assert-True ($gateRecord.packageSha256 -ceq ('a' * 64)) 'The emitted tuple must retain the verified package digest.'
+} finally {
+    if ($hadRunnerTemp) { $env:RUNNER_TEMP = $previousRunnerTemp } else { Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue }
+    if ($hadGithubOutput) { $env:GITHUB_OUTPUT = $previousGithubOutput } else { Remove-Item Env:GITHUB_OUTPUT -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $provenanceRoot) { Remove-Item -LiteralPath $provenanceRoot -Recurse -Force }
+}
+
 Write-Output 'DESKTOP_PROVENANCE_RECORD_TEST=passed'

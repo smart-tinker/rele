@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertSteps, isPrereleaseVersion, packageNames, writeBundle, verifyBundles } from '../scripts/ci-contract.mjs';
+import * as ciContract from '../scripts/ci-contract.mjs';
 import { lookupSharedNativeRequest, summarizeSharedNativeRequest } from '../scripts/shared-probe-diagnostics.mjs';
 import { formatOwnerControlFailure, parseOwnerControlFailureOutput } from '../scripts/windows/owner-control-diagnostics.mjs';
 const sha = 'a'.repeat(40), run = '123', attempt = '1', version = '0.1.2-rc.1';
@@ -41,6 +42,80 @@ async function releaseBackend(root, candidateValue=candidate) {
  const uploaded=async()=>{await prepared();await Promise.all(['linux','windows'].map(platform=>uploadPlatform(api,candidateValue,77,path.join(root,platform),platform)));};
  return {state,api,prepared,uploaded};
 }
+const pinnedDesktopProvenance=Object.freeze({
+ signatureStatus:'Valid',
+ signerSubject:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ signerThumbprint:'43b00ffb115e96e14c3a4e7a9e2b2774e985cf08',
+ publisher:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ packageVersion:'26.1218.6710.0',
+ backendVersion:'0.180.0-alpha.5.1',
+ packageSha256:'d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912',
+ backendSha256:'354298e06c4272b6e5413bfd0554bc8f35e7862bc0dabe432909948964751beb',
+});
+test('release Desktop provenance pin accepts the exact reviewed Windows tuple',()=>{
+ assert.equal(ciContract.assertDesktopProvenancePin(pinnedDesktopProvenance),true);
+});
+test('release Desktop provenance pin rejects unavailable and incomplete tuples',()=>{
+ const unavailable=[undefined,null,'unavailable',{...pinnedDesktopProvenance,backendSha256:undefined}];
+ for(const value of unavailable)assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_UNAVAILABLE'});
+});
+test('release Desktop provenance pin rejects each changed attested field',()=>{
+ for(const field of Object.keys(pinnedDesktopProvenance)) {
+  const value={...pinnedDesktopProvenance,[field]:`changed-${field}`};
+  assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_MISMATCH'});
+ }
+});
+test('Windows release bundle blocks absent or mismatched provenance before binding',async t=>{
+ if(process.platform!=='win32') { t.skip('exercise the Windows bundle gate on the actual Windows runner'); return; }
+ const root=await mkdtemp(path.join(tmpdir(),'rele-desktop-pin-'));
+ const script=fileURLToPath(new URL('../scripts/ci.mjs',import.meta.url));
+ const platform='windows';
+ const bundleVersion='0.1.1-rc.21';
+ const releaseRoot=path.join(root,'release');
+ const baseEnv={...process.env,GITHUB_REPOSITORY:'smart-tinker/rele',GITHUB_SHA:sha,GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,
+  GITHUB_REF:'refs/heads/main'};
+ const invoke=(provenance,event='workflow_dispatch',release='true',runner='Windows')=>{
+  const env={...baseEnv,GITHUB_EVENT_NAME:event};
+  if(release===null)delete env.RELE_RELEASE;else env.RELE_RELEASE=release;
+  if(runner===null)delete env.RUNNER_OS;else env.RUNNER_OS=runner;
+  if(provenance===undefined)delete env.RELE_DESKTOP_PROVENANCE;else env.RELE_DESKTOP_PROVENANCE=provenance;
+  return execFileSync(process.execPath,[script,'bundle'],{cwd:root,env,encoding:'utf8'});
+ };
+ try {
+  await writeFile(path.join(root,'package.json'),JSON.stringify({version:bundleVersion}));
+  await mkdir(releaseRoot);
+  for(const name of packageNames(platform,bundleVersion)) {
+   if(name.endsWith('.sha256')) {
+    const target=name.slice(0,-7),data=Buffer.from(target);
+    await writeFile(path.join(releaseRoot,name),createHash('sha256').update(data).digest('hex')+'  '+target+'\n');
+   } else await writeFile(path.join(releaseRoot,name),Buffer.from(name));
+  }
+  for(const [value,marker] of [
+   [undefined,'ERR_DESKTOP_PROVENANCE_UNAVAILABLE'],
+   ['unavailable','ERR_DESKTOP_PROVENANCE_UNAVAILABLE'],
+   [JSON.stringify({...pinnedDesktopProvenance,backendSha256:'0'.repeat(64)}),'ERR_DESKTOP_PROVENANCE_MISMATCH'],
+  ]) {
+   assert.throws(()=>invoke(value),error=>error.status===1&&String(error.stderr).includes(marker));
+   assert.deepEqual((await readdir(root)).sort(),['package.json','release'],'A blocked release must fail before creating ci-bundle.');
+  }
+  const blockedMissingFlags=[];
+  for(const [label,release,runner,marker] of [
+   ['missing RELE_RELEASE',null,'Windows','Windows release bundle requires RELE_RELEASE=true'],
+   ['missing RUNNER_OS','true',null,'Windows release bundle requires RUNNER_OS=Windows'],
+  ]) {
+   let error;
+   try { invoke(JSON.stringify(pinnedDesktopProvenance),'workflow_dispatch',release,runner); } catch (caught) { error=caught; }
+   const noBundle=!(await readdir(root)).includes('ci-bundle');
+   if(error?.status===1&&String(error.stderr).includes(marker)&&noBundle)blockedMissingFlags.push(label);
+   await rm(path.join(root,'ci-bundle'),{recursive:true,force:true});
+  }
+  assert.deepEqual(blockedMissingFlags,['missing RELE_RELEASE','missing RUNNER_OS'],'Missing release context must not skip the Windows pin gate.');
+  invoke(JSON.stringify(pinnedDesktopProvenance));
+  const evidence=JSON.parse(await readFile(path.join(root,'ci-bundle','evidence.json'),'utf8'));
+  assert.equal(evidence.platform,platform);
+  assert.equal(evidence.version,bundleVersion);
+ } finally { await rm(root,{recursive:true,force:true}); }
+});
 test('stable final version prepares as a non-prerelease draft through the fake API',async()=>{
  const stable={...candidate,version:'0.1.1'},f=await releaseBackend('/unused',stable);
  const result=await f.prepared();

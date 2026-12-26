@@ -95,8 +95,18 @@ function Invoke-ReleCiDesktopSubcommand {
                 }
             }
         } catch { $provenance = $null }
-        if ($provenance) { Write-Host ('RELE_DESKTOP_PROVENANCE=' + ($provenance | ConvertTo-Json -Compress -Depth 3)) }
-        else { Write-Host 'RELE_DESKTOP_PROVENANCE=unavailable' }
+        if ($provenance) {
+            $provenanceJson = $provenance | ConvertTo-Json -Compress -Depth 3
+            Write-Host ('RELE_DESKTOP_PROVENANCE=' + $provenanceJson)
+            if ($env:GITHUB_OUTPUT) {
+                [IO.File]::AppendAllText($env:GITHUB_OUTPUT, ('desktopProvenance=' + $provenanceJson + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+            }
+        } else {
+            Write-Host 'RELE_DESKTOP_PROVENANCE=unavailable'
+            if ($env:GITHUB_OUTPUT) {
+                [IO.File]::AppendAllText($env:GITHUB_OUTPUT, ('desktopProvenance=unavailable' + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+            }
+        }
 
 
         $backendExecuted = 'unknown'

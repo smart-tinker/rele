@@ -244,6 +244,9 @@ jobs:
         run: node scripts/ci.mjs steps
       - name: Bind packages to this verified commit and run
         if: github.event_name == 'workflow_dispatch' && inputs.release
+        env:
+          RELE_RELEASE: ${{ inputs.release }}
+          RELE_DESKTOP_PROVENANCE: ${{ steps.desktop.outputs.desktopProvenance }}
         run: node scripts/ci.mjs bundle
       - name: Attest the exact verified build bytes
         if: github.event_name == 'workflow_dispatch' && inputs.release
