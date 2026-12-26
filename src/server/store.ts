@@ -1578,7 +1578,7 @@ export class Store {
           .run(now, input.approvalId, input.parentRequestId, input.turnId, ASYNC_USER_INPUT);
       }
       this.db.prepare("UPDATE auto_link_intents SET status='uncertain',error=COALESCE(error,'Native creation acknowledgement was interrupted; reconcile before retrying'),updated_at=? WHERE status='creating'").run(now);
-      this.db.prepare("UPDATE slack_sync_entries SET state='pending',error=COALESCE(error,'Passive append acknowledgement was interrupted; replay may duplicate context'),updated_at=? WHERE state='applying'").run(now);
+      this.db.prepare("UPDATE slack_sync_entries SET state='uncertain',error=COALESCE(error,'Passive append acknowledgement was interrupted; reconcile before retrying'),updated_at=? WHERE state='applying'").run(now);
       const execution = this.db.prepare("UPDATE requests SET status='uncertain',error=COALESCE(error,'Execution interrupted; reconcile with Codex before retrying'),updated_at=? WHERE status IN ('starting','running')").run(now);
       for (const row of this.db.prepare("SELECT id FROM requests WHERE status='uncertain' AND event_id='async-question-answer:'||id").all()) {
         const approval = this.getAsyncQuestionAnswerApproval(row.id as string);

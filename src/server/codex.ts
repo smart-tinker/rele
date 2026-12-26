@@ -35,6 +35,8 @@ export interface CodexServerRequest extends CodexNotification { id: RpcId }
 export interface CodexContextReceiptCandidates {
   itemId: string;
   entries: { entryId: string; text: string }[];
+  /** Retry an uncertain append by checking its durable receipt only. */
+  reconcileOnly?: boolean;
 }
 export type PublicHistoryEvent = { step: { id: string; text: string } } | { boundary: string };
 export interface RequestLocation {
@@ -133,7 +135,15 @@ export class CodexThreadBusyError extends Error {
 // A dropped connection or timeout cannot establish whether a mutating RPC was accepted.
 export class CodexTransportError extends Error {
   readonly uncertain = true;
-  constructor(message: string, readonly code?: string, readonly identityFailure?: 'server-id-changed' | 'target-generation-invalid' | 'server-generation-unconfirmed' | 'server-generation-changed' | 'terminal-ambiguous' | 'terminal-process-changed') { super(message); this.name = 'CodexTransportError'; }
+  constructor(message: string, readonly code?: string, readonly identityFailure?: 'server-id-changed' | 'target-generation-invalid' | 'server-generation-unconfirmed' | 'server-generation-changed' | 'terminal-ambiguous' | 'terminal-process-changed', readonly writeStarted?: boolean) { super(message); this.name = 'CodexTransportError'; }
+}
+
+/** A passive context RPC may have been accepted; retry only after receipt reconciliation. */
+export class CodexContextUncertainError extends CodexTransportError {
+  constructor(message = 'Codex не подтвердил сохранение фонового контекста; требуется сверка.') {
+    super(message, 'context-write-uncertain', undefined, true);
+    this.name = 'CodexContextUncertainError';
+  }
 }
 
 interface ConnectionFailure { code: string; message: string }
@@ -470,7 +480,7 @@ export class CodexClient extends EventEmitter {
     this.requireQueue();
     if (!this.isVerifiedVersion()) throw new Error(`Для фонового контекста нужен проверенный Codex ${SUPPORTED_CODEX_VERSION}.`);
     const runtime = this.runtime;
-    const home = shared ? await this.localContextHome(runtime) : undefined;
+    const home = await this.localContextHome(runtime);
     const current = () => {
       if (!runtime || this.runtime !== runtime || !this.state.connected) throw new CodexTransportError('Соединение Codex изменилось во время сохранения контекста.');
     };
@@ -493,8 +503,14 @@ export class CodexClient extends EventEmitter {
       current();
       return found;
     };
+    // An uncertain prior write can only be resolved by a matching durable receipt.
+    if (candidates?.reconcileOnly) {
+      try { if (await receipt()) return; }
+      catch { /* An unreadable receipt cannot prove that replay is safe. */ }
+      throw new CodexContextUncertainError();
+    }
     // Resolve an earlier lost ACK without acquiring a writer or appending the raw item twice.
-    if (shared && await receipt()) return;
+    if (await receipt()) return;
     // Resume may drain a persisted queue. Check before acquiring the original writer too.
     const pending = await this.call<Page<QueueEntry>>('thread/queue/list', { threadId, limit: 1 });
     if (!Array.isArray(pending?.data)) throw new CodexTransportError('Codex вернул некорректную очередь фонового контекста.', 'invalid-protocol');
@@ -516,13 +532,23 @@ export class CodexClient extends EventEmitter {
     const queue = await this.call<Page<QueueEntry>>('thread/queue/list', { threadId, limit: 1 });
     if (!Array.isArray(queue?.data)) throw new CodexTransportError('Codex вернул некорректную очередь фонового контекста.', 'invalid-protocol');
     if (queue.data.length || queue.nextCursor) throw new CodexThreadBusyError(threadId, 'queued_input');
-    if (shared && await receipt()) return;
+    if (await receipt()) return;
     current();
     // Raw item IDs are attribution, not server idempotency keys. Never retry the RPC here.
-    await this.call('thread/inject_items', {
-      threadId, items: [{ type: 'message', id: itemId, role: 'user', content: [{ type: 'input_text', text }] }],
-    });
-    if (shared && !await receipt()) throw new Error('Codex принял контекст, но сохранённая запись пока не подтверждена. Контекст остаётся в ожидании.');
+    try {
+      await this.call('thread/inject_items', {
+        threadId, items: [{ type: 'message', id: itemId, role: 'user', content: [{ type: 'input_text', text }] }],
+      });
+    } catch (error) {
+      if (error instanceof CodexTransportError && error.writeStarted === false) throw error;
+      throw new CodexContextUncertainError();
+    }
+    try {
+      if (!await receipt()) throw new CodexContextUncertainError('Codex принял контекст, но сохранённая запись пока не подтверждена. Контекст остаётся в ожидании.');
+    } catch (error) {
+      if (error instanceof CodexContextUncertainError) throw error;
+      throw new CodexContextUncertainError();
+    }
   }
 
   private async localContextHome(runtime: CodexRuntime | undefined, selectedHome?: string): Promise<string> {
@@ -1165,13 +1191,14 @@ export class CodexClient extends EventEmitter {
   private send(value: unknown): Promise<void> {
     if (this.stdio) {
       return this.stdio.send(JSON.stringify(value)).catch(error => {
-        throw new CodexTransportError(error instanceof CodexStdioError ? error.message : 'Codex не подтвердил передачу сообщения; требуется сверка.', error instanceof CodexStdioError ? error.code : 'connection-closed');
+        throw new CodexTransportError(error instanceof CodexStdioError ? error.message : 'Codex не подтвердил передачу сообщения; требуется сверка.',
+          error instanceof CodexStdioError ? error.code : 'connection-closed', undefined, error instanceof CodexStdioError ? error.writeStarted : undefined);
       });
     }
     const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new CodexTransportError('Codex не подключён.'));
+    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.reject(new CodexTransportError('Codex не подключён.', 'connection-closed', undefined, false));
     return new Promise((resolve, reject) => socket.send(JSON.stringify(value), error => error
-      ? reject(new CodexTransportError('Codex не подтвердил передачу сообщения; требуется сверка.')) : resolve()));
+      ? reject(new CodexTransportError('Codex не подтвердил передачу сообщения; требуется сверка.', 'connection-closed', undefined, true)) : resolve()));
   }
 
   private receive(raw: string): void {

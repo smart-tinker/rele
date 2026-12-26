@@ -688,7 +688,7 @@ describe('durable Slack transcript sync', () => {
     store.close();
     const restarted = open(path);
     expect(restarted.recoverInterrupted()).toEqual({ requests: 0, deliveries: 0 });
-    expect(restarted.getSlackSyncEntry(earlier.id)).toMatchObject({ state: 'pending' });
+    expect(restarted.getSlackSyncEntry(earlier.id)).toMatchObject({ state: 'uncertain' });
     expect(restarted.claimSlackSyncEntry(earlier.id)?.state).toBe('applying');
     expect(restarted.claimSlackSyncEntry(later.id)).toBeUndefined();
     restarted.updateSlackSyncEntry(later.id, { retryAt: undefined });

@@ -7,7 +7,7 @@ const WINDOWS_PROCESS_HELPER = fileURLToPath(new URL('../../dist/native/Rele.Pro
 const WINDOWS_SHUTDOWN_TIMEOUT_MS = 15_000;
 
 export class CodexStdioError extends Error {
-  constructor(message: string, readonly code: string) { super(message); this.name = 'CodexStdioError'; }
+  constructor(message: string, readonly code: string, readonly writeStarted = false) { super(message); this.name = 'CodexStdioError'; }
 }
 
 interface StdioCallbacks {
@@ -80,7 +80,7 @@ export class CodexStdioTransport {
       return Promise.reject(new CodexStdioError('Сообщение Codex превышает допустимый размер.', 'frame-too-large'));
     }
     return new Promise((resolve, reject) => this.child.stdin.write(`${raw}\n`, error => error
-      ? reject(new CodexStdioError('Codex не подтвердил передачу сообщения; требуется сверка.', 'connection-closed')) : resolve()));
+      ? reject(new CodexStdioError('Codex не подтвердил передачу сообщения; требуется сверка.', 'connection-closed', true)) : resolve()));
   }
 
   close(): Promise<void> {
