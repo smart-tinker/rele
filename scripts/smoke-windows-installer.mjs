@@ -140,34 +140,69 @@ async function assertTaskEnabled(expected) {
 
 const installArguments = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
   `/DIR=${application}`, `/RELEDATADIR=${data}`, `/RELETASKNAME=${task}`, '/RELEPORT=0', `/RELECODEXHOME=${codexHome}`];
-function runSetupWithLockedSettings(extraArguments) {
-  const setupArguments = JSON.stringify([...installArguments, ...extraArguments]);
+async function runSetupWithLockedSettings(extraArguments) {
   const lockedEnvironment = {
     ...env,
-    RELE_SMOKE_INSTALLER: installer,
     RELE_SMOKE_SETTINGS_PATH: path.join(application, 'rele-install.json'),
-    RELE_SMOKE_SETUP_ARGUMENTS: setupArguments,
   };
-  const script = [
+  const lockScript = [
     "$ErrorActionPreference = 'Stop'",
     "$settings = [IO.File]::Open($env:RELE_SMOKE_SETTINGS_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
-    "try {",
-    "  $setupArgs = @($env:RELE_SMOKE_SETUP_ARGUMENTS | ConvertFrom-Json)",
-    "  & $env:RELE_SMOKE_INSTALLER @setupArgs",
-    "  $setupExit = $LASTEXITCODE",
-    "} finally { $settings.Dispose() }",
-    "Write-Output ('RELE_SETUP_EXIT=' + $setupExit)",
-  ].join('\n');
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8', env: lockedEnvironment, windowsHide: true, timeout: 120_000, maxBuffer: 1024 * 1024,
+    "[Console]::Out.WriteLine('RELE_SETTINGS_LOCK=ready')",
+    "[Console]::Out.Flush()",
+    "[Console]::In.ReadLine() | Out-Null",
+    "$settings.Dispose()",
+  ].join('\\n');
+  let holder;
+  try {
+    holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lockScript], {
+      env: lockedEnvironment, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch {
+    return { kind: 'lock-holder-start-failed' };
+  }
+  const lockReady = await new Promise(resolve => {
+    let buffer = '';
+    let settled = false;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => finish({ kind: 'lock-holder-ready-timeout' }), 30_000);
+    holder.stdout.setEncoding('utf8');
+    holder.stdout.on('data', chunk => {
+      buffer = (buffer + chunk).slice(-128);
+      if (buffer.split(/\\r?\\n/u).includes('RELE_SETTINGS_LOCK=ready')) finish({ kind: 'ready' });
+    });
+    holder.once('error', () => finish({ kind: 'lock-holder-start-failed' }));
+    holder.once('close', () => finish({ kind: 'lock-holder-exited-before-ready' }));
   });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stderr || 'The controlled Setup failure harness did not complete.');
-  const match = /^RELE_SETUP_EXIT=(-?\d+)$/mu.exec(result.stdout.trim());
-  assert.ok(match, result.stdout || 'The controlled Setup failure did not report its exit code.');
-  const exitCode = Number(match[1]);
-  assert.notEqual(exitCode, 0, 'The held settings lock must fail Setup after preparation.');
-  return exitCode;
+  if (lockReady.kind !== 'ready') {
+    if (holder.exitCode === null && holder.signalCode === null) {
+      try { holder.kill(); } catch {}
+      await Promise.race([once(holder, 'close').catch(() => {}), delay(5000)]);
+    }
+    return lockReady;
+  }
+  try {
+    const result = spawnSync(installer, [...installArguments, ...extraArguments], {
+      env, windowsHide: true, timeout: 120_000, stdio: 'ignore',
+    });
+    if (result.pid === undefined) return { kind: 'setup-start-failed' };
+    if (result.error || result.status === null) return { kind: 'setup-exit-unavailable' };
+    if (result.status === 0) return { kind: 'setup-exit-zero' };
+    return { kind: 'setup-exit-nonzero', exitCode: result.status };
+  } finally {
+    if (holder.exitCode === null && holder.signalCode === null) {
+      try { holder.stdin.end('\\n'); } catch {}
+      await Promise.race([once(holder, 'close').catch(() => {}), delay(5000)]);
+    }
+    if (holder.exitCode === null && holder.signalCode === null) {
+      try { holder.kill(); } catch {}
+    }
+  }
 }
 try {
   // A fixed AppId is deliberate; refuse to disturb any existing installation on a reused runner.
@@ -513,9 +548,13 @@ try {
   const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
   failureCheck = 'deferred-setup-run';
-  const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
+  const deferredSetupOutcome = await runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
+  if (deferredSetupOutcome.kind !== 'setup-exit-nonzero') {
+    failureCheck = 'deferred-' + deferredSetupOutcome.kind;
+    assert.fail('Controlled deferred Setup did not return the expected nonzero exit.');
+  }
   failureCheck = 'deferred-exit';
-  assert.equal(deferredFailureExit, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
+  assert.equal(deferredSetupOutcome.exitCode, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
   failureCheck = 'deferred-launcher-marker';
   assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: /u,
     'The Setup log must contain the launcher failure marker.');
@@ -551,8 +590,9 @@ try {
   const defaultFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
   const defaultSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const defaultSetupLog = path.join(temporary, 'default-rollback.log');
-  const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
-  assert.equal(defaultFailureExit, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
+  const defaultSetupOutcome = await runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
+  assert.equal(defaultSetupOutcome.kind, 'setup-exit-nonzero', 'Ordinary Setup must return a nonzero exit.');
+  assert.equal(defaultSetupOutcome.exitCode, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
   assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: /u,
     'The Setup log must contain the launcher failure marker.');
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), defaultSettingsBefore,
