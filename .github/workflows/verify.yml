@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4]
     defaults:
       run:
         shell: bash
@@ -46,7 +46,7 @@ jobs:
           versions=$(node --input-type=module -e "import { SUPPORTED_CODEX_VERSIONS as v } from './src/shared/codex-runtime.ts'; console.log(v.join(' '))")
           index=0
           for version in $versions; do
-            if [ "$index" -eq 0 ] || [ "$((index % 4))" -eq "$SWEEP_SHARD" ]; then
+            if [ "$index" -eq 0 ] || [ "$((index % 5))" -eq "$SWEEP_SHARD" ]; then
               npm install --prefix "$RUNNER_TEMP/codex-probe-$version" --ignore-scripts --no-audit --no-fund --no-package-lock "@openai/codex@$version"
             fi
             index=$((index + 1))
