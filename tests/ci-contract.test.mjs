@@ -1483,6 +1483,19 @@ test('actual Desktop CI provisions the verified MSIX before standard-user discov
  assert.ok(canary.includes(').Hash.ToLowerInvariant() -ne $inventory.package.sha256'),'bind installation to the verified MSIX bytes');
  assert.match(workflow,/ci-standard-user-canary\.ps1 -RunGates .*?-DesktopPackage/u,'pass the verified MSIX to the canary');
 });
+test('Desktop provenance record is bound to a verified package and one exact backend', async()=>{
+ const wrapper=await readFile(new URL('../scripts/windows/ci-desktop-subcommand.ps1',import.meta.url),'utf8');
+ const workflow=await readFile(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8');
+ assert.match(wrapper,/function Get-ReleCiDesktopProvenanceRecord/u);
+ assert.match(wrapper,/Get-AuthenticodeSignature[\s\S]{0,120}\$packageFullPath/u);
+ assert.match(wrapper,/Get-FileHash[\s\S]{0,120}\$packageFullPath/u);
+ assert.ok(wrapper.includes('app/resources/codex.exe'));
+ assert.ok(wrapper.includes('RELE_DESKTOP_PROVENANCE='));
+ assert.match(workflow,/PackagePath \(Join-Path \$desktopRoot 'downloads\/ChatGPT-x64\.msix'\)/u);
+ assert.match(workflow,/desktop-provenance-record\.behavior\.ps1/u);
+ assert.doesNotMatch(wrapper,/Write-(?:Host|Output) \$report\s*\|\s*ConvertTo-Json/u);
+});
+
 test('explicit Windows diagnostics reach only the isolated Rele driver', async()=>{
  const probe=await readFile(new URL('../scripts/shared-protocol-probe.py',import.meta.url),'utf8');
  const canary=await readFile(new URL('../scripts/windows/ci-standard-user-canary.ps1',import.meta.url),'utf8');

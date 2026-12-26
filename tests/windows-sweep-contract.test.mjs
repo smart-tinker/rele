@@ -17,7 +17,9 @@ test('a missing or failed Windows sweep blocks full verification and release', a
  github.event.pull_request.draft=false;
  assert.equal(Boolean(allowed(github,{release:false},{windows_sweep:{result:'skipped'}},()=>false)),false,'Full cannot skip the sweep');
  assert.equal(Boolean(allowed(github,{release:false},{windows_sweep:{result:'success'}},()=>true)),false,'cancelled runs cannot verify');
- const required=workflow.match(/runner\.os == 'Windows' && '([^']+)'/u)?.[1].split(' ');
+ const fastWindowsRequired=workflow.match(/runner\.os == 'Windows' && '([^']+)'/u)?.[1].split(' ');
+ assert.ok(fastWindowsRequired?.includes('desktop_provenance_contract'),'Windows Fast and Full must require the provenance contract');
+ const required=workflow.match(/env\.FULL == 'true' && runner\.os == 'Windows' && '([^']+)'/u)?.[1].split(' ');
  assert.ok(required?.includes('sweep_gate'),'full Windows verification must require the sweep');
  const steps=Object.fromEntries(required.map(id=>[id,{outcome:'success',conclusion:'success'}]));
  assert.doesNotThrow(()=>assertSteps(steps,required));
