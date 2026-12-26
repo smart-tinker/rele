@@ -195,7 +195,7 @@ async function releaseLockHolder(holder, closeState) {
   let inputError = false;
   const onInputError = () => { inputError = true; };
   holder.stdin.on('error', onInputError);
-  const ack = await waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=closed', 5000);
+  const ack = waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=closed', 5000);
   try {
     if (holder.exitCode !== null || holder.signalCode !== null || holder.stdin.destroyed) inputError = true;
     else holder.stdin.end('RELE_SETTINGS_LOCK=release' + String.fromCharCode(10));
@@ -203,6 +203,7 @@ async function releaseLockHolder(holder, closeState) {
   const ackOutcome = await ack;
   const closed = await stopLockHolder(holder, closeState);
   holder.stdin.removeListener('error', onInputError);
+  if (closeState.processError) return { kind: 'lock-holder-process-error' };
   if (closed.kind !== 'closed') return { kind: 'lock-holder-close-unconfirmed' };
   if (inputError) return { kind: 'lock-holder-release-write-failed' };
   if (ackOutcome.kind !== 'token') return { kind: 'lock-holder-ack-missing' };
@@ -234,10 +235,13 @@ async function runSetupWithLockedSettings(extraArguments) {
     return { kind: 'lock-holder-start-failed' };
   }
   holder.stdout.setEncoding('utf8');
-  const closeState = { value: null };
+  const closeState = { value: null, processError: false };
+  const onProcessError = () => { closeState.processError = true; };
+  holder.on('error', onProcessError);
   closeState.promise = new Promise(resolve => {
     holder.once('close', (code, signal) => {
       closeState.value = { kind: 'closed', code, signal };
+      holder.removeListener('error', onProcessError);
       resolve(closeState.value);
     });
   });
