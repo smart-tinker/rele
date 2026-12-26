@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertSteps, isPrereleaseVersion, packageNames, writeBundle, verifyBundles } from '../scripts/ci-contract.mjs';
+import * as ciContract from '../scripts/ci-contract.mjs';
 import { lookupSharedNativeRequest, summarizeSharedNativeRequest } from '../scripts/shared-probe-diagnostics.mjs';
 import { formatOwnerControlFailure, parseOwnerControlFailureOutput } from '../scripts/windows/owner-control-diagnostics.mjs';
 const sha = 'a'.repeat(40), run = '123', attempt = '1', version = '0.1.2-rc.1';
@@ -41,6 +42,29 @@ async function releaseBackend(root, candidateValue=candidate) {
  const uploaded=async()=>{await prepared();await Promise.all(['linux','windows'].map(platform=>uploadPlatform(api,candidateValue,77,path.join(root,platform),platform)));};
  return {state,api,prepared,uploaded};
 }
+const pinnedDesktopProvenance=Object.freeze({
+ signatureStatus:'Valid',
+ signerSubject:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ signerThumbprint:'43b00ffb115e96e14c3a4e7a9e2b2774e985cf08',
+ publisher:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ packageVersion:'26.1218.6710.0',
+ backendVersion:'0.180.0-alpha.5.1',
+ packageSha256:'d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912',
+ backendSha256:'354298e06c4272b6e5413bfd0554bc8f35e7862bc0dabe432909948964751beb',
+});
+test('release Desktop provenance pin accepts the exact reviewed Windows tuple',()=>{
+ assert.equal(ciContract.assertDesktopProvenancePin(pinnedDesktopProvenance),true);
+});
+test('release Desktop provenance pin rejects unavailable and incomplete tuples',()=>{
+ const unavailable=[undefined,null,'unavailable',{...pinnedDesktopProvenance,backendSha256:undefined}];
+ for(const value of unavailable)assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_UNAVAILABLE'});
+});
+test('release Desktop provenance pin rejects each changed attested field',()=>{
+ for(const field of Object.keys(pinnedDesktopProvenance)) {
+  const value={...pinnedDesktopProvenance,[field]:`changed-${field}`};
+  assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_MISMATCH'});
+ }
+});
 test('stable final version prepares as a non-prerelease draft through the fake API',async()=>{
  const stable={...candidate,version:'0.1.1'},f=await releaseBackend('/unused',stable);
  const result=await f.prepared();
