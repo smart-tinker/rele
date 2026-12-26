@@ -51,3 +51,18 @@ test('rejects a successful response with the wrong SHA-256 without returning byt
   );
   assert.equal(calls, 1);
 });
+
+test('does not retry permanent HTTP 4xx responses', async () => {
+  let calls = 0;
+  const fetchImpl = async requestedUrl => {
+    assert.equal(requestedUrl, url);
+    calls += 1;
+    return new Response('permanent source failure', { status: 404 });
+  };
+
+  await assert.rejects(
+    downloadNodeLicense({ fetchImpl, url, expectedSha256: licenseSha256 }),
+    /Node license download failed: HTTP 404\\./u,
+  );
+  assert.equal(calls, 1);
+});
