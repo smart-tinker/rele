@@ -512,7 +512,7 @@ try {
   const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
   const deferredFailureExit = runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
-  assert.equal(deferredFailureExit, 3, 'Inno Setup must report the postinstall exception exit code.');
+  assert.equal(deferredFailureExit, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
   assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: /u,
     'The Setup log must contain the launcher failure marker.');
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), deferredSettingsBefore,
@@ -537,7 +537,7 @@ try {
   const defaultSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
   const defaultSetupLog = path.join(temporary, 'default-rollback.log');
   const defaultFailureExit = runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
-  assert.equal(defaultFailureExit, 3, 'Inno Setup must report the postinstall exception exit code.');
+  assert.equal(defaultFailureExit, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
   assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: /u,
     'The Setup log must contain the launcher failure marker.');
   assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), defaultSettingsBefore,
