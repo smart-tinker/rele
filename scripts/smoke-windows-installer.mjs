@@ -42,6 +42,7 @@ let sharedPid;
 let heldAdapter;
 let heldOwnerDirectory;
 let fixturePanelToken;
+let failureCheck = 'outside-deferred-checks';
 let failed = false;
 
 function run(command, args, options = {}) {
@@ -139,6 +140,138 @@ async function assertTaskEnabled(expected) {
 
 const installArguments = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
   `/DIR=${application}`, `/RELEDATADIR=${data}`, `/RELETASKNAME=${task}`, '/RELEPORT=0', `/RELECODEXHOME=${codexHome}`];
+function waitForLockToken(holder, closeState, token, timeoutMs) {
+  return new Promise(resolve => {
+    let buffer = '';
+    let settled = false;
+    let timer;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      holder.stdout.removeListener('data', onData);
+      holder.removeListener('close', onClose);
+      holder.removeListener('error', onError);
+      resolve(outcome);
+    };
+    const onData = chunk => {
+      buffer = (buffer + chunk).slice(-256);
+      if (buffer.includes(token)) finish({ kind: 'token' });
+    };
+    const onClose = (code, signal) => finish({ kind: 'closed', code, signal });
+    const onError = () => finish({ kind: 'error' });
+    timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+    if (closeState.value) { finish(closeState.value); return; }
+    holder.stdout.on('data', onData);
+    holder.once('close', onClose);
+    holder.once('error', onError);
+  });
+}
+
+function waitForLockHolderClose(closeState, timeoutMs) {
+  if (closeState.value) return Promise.resolve(closeState.value);
+  return new Promise(resolve => {
+    let settled = false;
+    let timer;
+    const finish = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+    closeState.promise.then(finish);
+  });
+}
+
+async function stopLockHolder(holder, closeState) {
+  let outcome = await waitForLockHolderClose(closeState, 5000);
+  if (outcome.kind === 'closed') return outcome;
+  try { holder.kill(); } catch {}
+  return await waitForLockHolderClose(closeState, 5000);
+}
+
+async function releaseLockHolder(holder, closeState) {
+  let inputError = false;
+  const onInputError = () => { inputError = true; };
+  holder.stdin.on('error', onInputError);
+  const ack = waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=closed', 5000);
+  try {
+    if (holder.exitCode !== null || holder.signalCode !== null || holder.stdin.destroyed) inputError = true;
+    else holder.stdin.end('RELE_SETTINGS_LOCK=release' + String.fromCharCode(10));
+  } catch { inputError = true; }
+  const ackOutcome = await ack;
+  const closed = await stopLockHolder(holder, closeState);
+  holder.stdin.removeListener('error', onInputError);
+  if (closeState.processError) return { kind: 'lock-holder-process-error' };
+  if (closed.kind !== 'closed') return { kind: 'lock-holder-close-unconfirmed' };
+  if (inputError) return { kind: 'lock-holder-release-write-failed' };
+  if (ackOutcome.kind !== 'token') return { kind: 'lock-holder-ack-missing' };
+  if (closed.code !== 0 || closed.signal !== null) return { kind: 'lock-holder-nonnormal-exit' };
+  return { kind: 'lock-holder-confirmed' };
+}
+
+async function runSetupWithLockedSettings(extraArguments) {
+  const lockedEnvironment = { ...env, RELE_SMOKE_SETTINGS_PATH: path.join(application, 'rele-install.json') };
+  const lockScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "$settings = $null",
+    "try {",
+    "  $settings = [IO.File]::Open($env:RELE_SMOKE_SETTINGS_PATH, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)",
+    "  [Console]::Out.WriteLine('RELE_SETTINGS_LOCK=ready')",
+    "  [Console]::Out.Flush()",
+    "  $releaseToken = [Console]::In.ReadLine()",
+    "  if ($releaseToken -cne 'RELE_SETTINGS_LOCK=release') { throw 'Invalid lock release token.' }",
+    "  [Console]::Out.WriteLine('RELE_SETTINGS_LOCK=closed')",
+    "  [Console]::Out.Flush()",
+    "} finally { if ($settings) { $settings.Dispose() } }",
+  ].join('\n');
+  let holder;
+  try {
+    holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lockScript], {
+      env: lockedEnvironment, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch {
+    return { kind: 'lock-holder-start-failed' };
+  }
+  holder.stdout.setEncoding('utf8');
+  const closeState = { value: null, processError: false };
+  const onProcessError = () => { closeState.processError = true; };
+  holder.on('error', onProcessError);
+  closeState.promise = new Promise(resolve => {
+    holder.once('close', (code, signal) => {
+      closeState.value = { kind: 'closed', code, signal };
+      holder.removeListener('error', onProcessError);
+      resolve(closeState.value);
+    });
+  });
+  const ready = await waitForLockToken(holder, closeState, 'RELE_SETTINGS_LOCK=ready', 30_000);
+  if (ready.kind !== 'token') {
+    const closed = await stopLockHolder(holder, closeState);
+    if (closed.kind !== 'closed') return { kind: 'lock-holder-close-unconfirmed' };
+    if (ready.kind === 'error') return { kind: 'lock-holder-start-failed' };
+    if (ready.kind === 'closed') return { kind: 'lock-holder-exited-before-ready' };
+    return { kind: 'lock-holder-ready-timeout' };
+  }
+  if (closeState.value) return { kind: 'lock-holder-exited-before-setup' };
+  let setupOutcome;
+  try {
+    const result = spawnSync(installer, [...installArguments, ...extraArguments], {
+      env, windowsHide: true, timeout: 120_000, stdio: 'ignore',
+    });
+    if (result.pid === undefined || result.pid === null) setupOutcome = { kind: 'setup-start-failed' };
+    else if (result.error || result.status === null) setupOutcome = { kind: 'setup-exit-unavailable' };
+    else if (result.status === 0) setupOutcome = { kind: 'setup-exit-zero' };
+    else setupOutcome = { kind: 'setup-exit-nonzero', exitCode: result.status };
+  } catch {
+    setupOutcome = { kind: 'setup-start-failed' };
+  }
+  let lockOutcome;
+  try { lockOutcome = await releaseLockHolder(holder, closeState); }
+  catch { lockOutcome = { kind: 'lock-holder-close-unconfirmed' }; }
+  if (lockOutcome.kind !== 'lock-holder-confirmed') return lockOutcome;
+  return setupOutcome;
+}
 try {
   // A fixed AppId is deliberate; refuse to disturb any existing installation on a reused runner.
   assert.equal(powershell('Test-Path -LiteralPath $env:RELE_SMOKE_REGISTRY'), 'False', 'The CI user already has Rele installed.');
@@ -477,6 +610,67 @@ try {
   assert.equal((await heldAdapter.call('server/diagnostics')).process.id, sharedPid);
   process.kill(sharedPid, 0);
   const upgradedSettings = await assertOwnedDesktopEnvironment();
+  console.log('Windows installer smoke: deferred rollback after preparation leaves Rele stopped');
+  console.log('RELE_CI_STAGE=installer-deferred-rollback');
+  const deferredFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
+  const deferredSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
+  const deferredSetupLog = path.join(temporary, 'deferred-rollback.log');
+  failureCheck = 'deferred-setup-run';
+  const deferredSetupOutcome = await runSetupWithLockedSettings(['/RELEDEFERSTART=1', `/LOG=${deferredSetupLog}`]);
+  if (deferredSetupOutcome.kind !== 'setup-exit-nonzero') {
+    failureCheck = 'deferred-' + deferredSetupOutcome.kind;
+    assert.fail('Controlled deferred Setup did not return the expected nonzero exit.');
+  }
+  failureCheck = 'deferred-exit';
+  assert.equal(deferredSetupOutcome.exitCode, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
+  failureCheck = 'deferred-launcher-marker';
+  assert.match(await readFile(deferredSetupLog, 'utf8'), /Rele: /u,
+    'The Setup log must contain the launcher failure marker.');
+  failureCheck = 'deferred-settings-bytes';
+  assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), deferredSettingsBefore,
+    'A failed deferred install must preserve the exact installation settings bytes.');
+  failureCheck = 'deferred-backup-count';
+  const deferredFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !deferredFailureBackupsBefore.has(name));
+  assert.equal(deferredFailureBackups.length, 1, 'The failed Setup must have completed prepare-update and its backup.');
+  failureCheck = 'deferred-task-disabled';
+  await assertTaskEnabled(false);
+  failureCheck = 'deferred-instance-absent';
+  assert.equal(await exists(path.join(data, 'instance.json')), false, 'Deferred rollback must leave no active Rele instance.');
+  const deferredFailureBackup = path.join(data, 'backups', deferredFailureBackups[0]);
+  failureCheck = 'deferred-database-preserved';
+  assert.equal(databaseDigest(path.join(data, 'rele.sqlite')), databaseDigest(path.join(deferredFailureBackup, 'rele.sqlite')));
+  failureCheck = 'deferred-config-preserved';
+  assert.deepEqual(await readFile(path.join(data, 'config.json')), await readFile(path.join(deferredFailureBackup, 'config.json')));
+  failureCheck = 'deferred-user-data-preserved';
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
+  failureCheck = 'deferred-recovery-start';
+  run(launcher, ['start', '--quiet']);
+  failureCheck = 'deferred-task-reenabled';
+  await assertTaskEnabled(true);
+  failureCheck = 'deferred-recovery-ready';
+  instance = await ready(instance.pid);
+  await sharedBackendPid(codexFixture, sharedPid);
+  failureCheck = 'outside-deferred-checks';
+
+  console.log('Windows installer smoke: non-deferred rollback restores its prior startup behavior');
+  console.log('RELE_CI_STAGE=installer-default-rollback');
+  const defaultFailurePid = instance.pid;
+  const defaultFailureBackupsBefore = new Set(await readdir(path.join(data, 'backups')));
+  const defaultSettingsBefore = await readFile(path.join(application, 'rele-install.json'));
+  const defaultSetupLog = path.join(temporary, 'default-rollback.log');
+  const defaultSetupOutcome = await runSetupWithLockedSettings([`/LOG=${defaultSetupLog}`]);
+  assert.equal(defaultSetupOutcome.kind, 'setup-exit-nonzero', 'Ordinary Setup must return a nonzero exit.');
+  assert.equal(defaultSetupOutcome.exitCode, 1, 'Setup must report Rele’s custom postinstall failure exit code.');
+  assert.match(await readFile(defaultSetupLog, 'utf8'), /Rele: /u,
+    'The Setup log must contain the launcher failure marker.');
+  assert.deepEqual(await readFile(path.join(application, 'rele-install.json')), defaultSettingsBefore,
+    'A failed ordinary install must preserve the exact installation settings bytes.');
+  const defaultFailureBackups = (await readdir(path.join(data, 'backups'))).filter(name => !defaultFailureBackupsBefore.has(name));
+  assert.equal(defaultFailureBackups.length, 1, 'The ordinary failed Setup must complete prepare-update and its backup.');
+  await assertTaskEnabled(true);
+  instance = await ready(defaultFailurePid);
+  await sharedBackendPid(codexFixture, sharedPid);
+  assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
   assert.equal(upgradedSettings.CodexWebSocketOwnerDirectory, heldOwnerDirectory);
   assert.equal(await exists(path.join(heldOwnerDirectory, 'Rele.Process.exe')), true);
   assert.equal(await readFile(path.join(data, 'preserve-me.txt'), 'utf8'), 'installer smoke data\n');
@@ -563,7 +757,7 @@ try {
     $_.Actions[0].Arguments -like 'desktop-check *'
   })).Count`);
   assert.equal(preflightTasks, '0', 'Completed and failed Desktop preflight tasks must be removed.');
-  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, deferredUpgrade: true, deferredPreflightUnchanged: true, explicitStartAfterDeferredUpgrade: true, defaultReinstallAutostart: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
+  const report = { platform: 'windows', version: metadata.version, installer: path.basename(installer), result: 'passed', perUser: true, interactiveToken: true, nativeLauncher: true, legacyStartupMigrated: true, foreignProcessPreserved: true, codexConsoleWrapper: true, immutableNativeOwnerPreservedAcrossUpgradeRemove: true, desktopAddressOnly: true, desktopEnvironmentOwnership: true, desktopEnvironmentFreshDefault: true, desktopEnvironmentUpgradeChoice: true, desktopEnvironmentOptOutPreserved: true, desktopLegacyLocalTargetAutomaticallyMigrated: true, desktopLegacyEncryptedConfigurationPreserved: true, desktopPanelOptOutPreserved: true, desktopExplicitInstallerChoiceOverridesPanelOptOut: true, desktopPanelControls: true, desktopProtectedSettingsFailureSafelySkipped: true, desktopConfigChangeWhileIntegratedRejected: true, actualEarlyDesktopPolicyRpc: true, temporaryDesktopPreflightTasksRemoved: true, nativeBackendPreservedAcrossRestartUpgradeRemove: true, nativeOwnerAdoptedAfterReinstall: true, deferredUpgrade: true, deferredPreflightUnchanged: true, deferredFailureRollbackStopped: true, defaultFailureRollbackRestored: true, explicitStartAfterDeferredUpgrade: true, defaultReinstallAutostart: true, health: true, restart: true, upgradeBackup: true, uninstall: true, dataPreserved: true };
   await writeFile(path.join(reportDirectory, 'installer-results.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
 } catch (error) {
@@ -633,6 +827,7 @@ try {
     } catch { evidence.native = { receipt: 'unavailable' }; }
   }
   await writeFile(path.join(reportDirectory, 'installer-failure-results.json'), JSON.stringify(evidence, null, 2) + '\n');
+  if (failureCheck !== 'outside-deferred-checks') console.log('RELE_CI_STAGE=installer-deferred-check-' + failureCheck);
   console.error(JSON.stringify(evidence));
   throw error;
 } finally {
@@ -684,3 +879,4 @@ try {
   else console.error(`Failed fixture files retained until runner disposal: ${temporary}`);
   console.log('Windows installer cleanup: complete');
 }
+
