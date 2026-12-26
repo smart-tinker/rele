@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, mkdir, copyFile, readdir, appendFile } from 'node:fs/promises';
-import { assertSteps, writeBundle, verifyBundles } from './ci-contract.mjs';
+import { assertDesktopProvenancePin, assertSteps, writeBundle, verifyBundles } from './ci-contract.mjs';
 import { prepareCandidate, uploadPlatform, downloadCandidate, publishCandidate } from './ci-publish.mjs';
 const env=process.env;
 const repository=env.GITHUB_REPOSITORY;
@@ -21,6 +21,11 @@ if(command==='steps') {
  const candidate={repository,version,commit:env.GITHUB_SHA,runId:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT};
  const platform=process.platform==='win32'?'windows':'linux';
  if(command==='bundle') {
+  if(env.RELE_RELEASE==='true' && env.RUNNER_OS==='Windows') {
+   assert.equal(env.GITHUB_EVENT_NAME,'workflow_dispatch','Desktop provenance gate is release-only.');
+   assert.equal(env.GITHUB_REF,'refs/heads/main','Desktop provenance gate only accepts a main release dispatch.');
+   assertDesktopProvenancePin(env.RELE_DESKTOP_PROVENANCE);
+  }
   await mkdir('ci-bundle',{recursive:false});
   for(const name of await readdir('release')) {
    if(name.startsWith(`rele-${version}-${platform}-x64`) && /\.(deb|gz|exe|zip|sha256)$/.test(name))await copyFile(`release/${name}`,`ci-bundle/${name}`);

@@ -152,6 +152,25 @@ evidence автоматически. CI run и его `verification.json` под
   публичный stable или Latest; отдельные решения и gates из таблицы выше остаются
   обязательными, обход RC guard не используется.
 
+## Проверка Windows Desktop provenance
+
+В release job Windows сравнивает запись о фактически проверенном подписанном
+MSIX и вложенном backend с точным кортежем из reviewed non-release Full run
+[160782156591, issue #90](https://github.com/smart-tinker/rele/issues/90#issuecomment-8103309565).
+Сравнение выполняется до создания Windows ci-bundle: отсутствие, unavailable или
+несовпадение блокируют привязку, attestation и upload Windows пакета. Gate
+ограничен release dispatch на main и не меняет обычное обнаружение Desktop в
+PR/main проверках.
+
+Кортеж закрепляет статус подписи, signer, publisher, package/backend versions,
+package SHA-256 и backend SHA-256. Он подтверждает, что установленная CI сборкой
+подпись и байты совпали с этим зафиксированным наблюдением. Он не устанавливает
+связь backend SHA-256 с исходным commit, исходниками или upstream release.
+Ограничение issue #90 остаётся действующим. В stable release notes обязательно
+указать это ограничение явно, например: «Подпись, издатель, версия и SHA-256
+Windows Desktop backend сверены с закреплённым CI кортежем; связь backend с
+конкретным upstream commit не доказана».
+
 ## Полномочия и остановка
 
 Владелец проекта разрешает публичный RC и отдельно stable/rollout

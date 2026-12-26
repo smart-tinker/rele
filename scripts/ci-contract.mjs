@@ -4,6 +4,38 @@ import { lstat, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const PLATFORM_LIMIT = 100 * 1024 ** 2;
+
+// Exact Windows Desktop tuple captured by reviewed non-release Full run 160782156591 for issue #90.
+const WINDOWS_DESKTOP_PROVENANCE_PIN = Object.freeze({
+ signatureStatus:'Valid',
+ signerSubject:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ signerThumbprint:'43b00ffb115e96e14c3a4e7a9e2b2774e985cf08',
+ publisher:'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B',
+ packageVersion:'26.1218.6710.0',
+ backendVersion:'0.180.0-alpha.5.1',
+ packageSha256:'d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912',
+ backendSha256:'354298e06c4272b6e5413bfd0554bc8f35e7862bc0dabe432909948964751beb',
+});
+function failDesktopProvenancePin(code) {
+ const error=new Error('Windows Desktop provenance failed closed: '+code+'.');
+ error.code=code;
+ throw error;
+}
+export function assertDesktopProvenancePin(value) {
+ let actual=value;
+ if(typeof actual==='string') {
+  const text=actual.trim();
+  if(!text || text==='unavailable')failDesktopProvenancePin('ERR_DESKTOP_PROVENANCE_UNAVAILABLE');
+  try { actual=JSON.parse(text); }
+  catch { failDesktopProvenancePin('ERR_DESKTOP_PROVENANCE_UNAVAILABLE'); }
+ }
+ if(!actual || typeof actual!=='object' || Array.isArray(actual))failDesktopProvenancePin('ERR_DESKTOP_PROVENANCE_UNAVAILABLE');
+ const fields=Object.keys(WINDOWS_DESKTOP_PROVENANCE_PIN),actualFields=Object.keys(actual);
+ if(fields.some(field=>!Object.hasOwn(actual,field)||typeof actual[field]!=='string'))failDesktopProvenancePin('ERR_DESKTOP_PROVENANCE_UNAVAILABLE');
+ if(actualFields.length!==fields.length || actualFields.some(field=>!Object.hasOwn(WINDOWS_DESKTOP_PROVENANCE_PIN,field)) ||
+  fields.some(field=>actual[field]!==WINDOWS_DESKTOP_PROVENANCE_PIN[field]))failDesktopProvenancePin('ERR_DESKTOP_PROVENANCE_MISMATCH');
+ return true;
+}
 export function assertSteps(steps, required) {
  const failed=required.filter(id=>steps[id]?.outcome!=='success'||steps[id]?.conclusion!=='success').map(id=>{
   const step=steps[id];
