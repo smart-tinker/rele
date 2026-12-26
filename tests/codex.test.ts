@@ -53,6 +53,7 @@ async function managedFixture(options: {
   terminals?: boolean;
   mutableTerminals?: boolean;
   codexHome?: string;
+  inheritCodexHome?: boolean;
   auto?: boolean;
   releaseTimeoutMs?: number;
 } = {}) {
@@ -61,7 +62,7 @@ async function managedFixture(options: {
   const executable = path.join(directory, 'codex.mjs');
   const log = path.join(directory, 'wire.jsonl');
   const backendPath = path.join(directory, 'backend.json');
-  const fixtureHome = options.codexHome ?? directory;
+  const fixtureHome = options.codexHome ?? (options.inheritCodexHome ? process.env.CODEX_HOME : undefined) ?? directory;
   {
     const sessions = path.join(fixtureHome!, 'sessions');
     await mkdir(sessions, { recursive: true });
@@ -135,7 +136,7 @@ async function managedFixture(options: {
     recommendedManaged: { executable, transport: 'managed', endpoint: '' },
     issues: [{ code: 'desktop-stdio', message: 'Desktop has no listener' }],
   });
-  const client = new CodexClient({ transport: 'managed', executable: options.auto ? 'codex' : executable, codexHome: fixtureHome }, { discover, releaseTimeoutMs: options.releaseTimeoutMs });
+  const client = new CodexClient({ transport: 'managed', executable: options.auto ? 'codex' : executable, codexHome: options.inheritCodexHome ? undefined : fixtureHome }, { discover, releaseTimeoutMs: options.releaseTimeoutMs });
   cleanup.push(() => client.close());
   const records = async () => (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Rpc & { event?: string; argv?: string[]; home?: string; marker?: string; pid?: number });
   const calls = async () => (await records()).filter(row => row.method);
@@ -1943,9 +1944,11 @@ describe('Codex managed runtime', () => {
   });
 
   it('owns an NDJSON child, preserves the inherited profile and safely closes that process', async () => {
-    vi.stubEnv('CODEX_HOME', path.join(tmpdir(), 'inherited Codex profile'));
+    const inheritedHome = await mkdtemp(path.join(tmpdir(), 'Rele inherited Codex profile '));
+    cleanup.push(() => rm(inheritedHome, { recursive: true, force: true }));
+    vi.stubEnv('CODEX_HOME', inheritedHome);
     vi.stubEnv('RELE_CODEX_TEST_MARKER', 'inherited-sentinel');
-    const f = await managedFixture();
+    const f = await managedFixture({ inheritCodexHome: true });
     await f.client.connect();
     expect(f.discover).not.toHaveBeenCalled();
     expect(f.client.status()).toMatchObject({ connected: true, transport: 'managed', executable: f.executable, queueSupported: true, codexHome: process.env.CODEX_HOME, desktopVerified: false });
