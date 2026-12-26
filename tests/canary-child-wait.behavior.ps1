@@ -171,7 +171,7 @@ try {
     $versionsMatch = [regex]::Match($canarySource, '(?m)^\$script:CodexVersions\s*=\s*@\((?<versions>[^)]*)\)')
     if (-not $versionsMatch.Success) { throw 'Cannot read the canonical Windows Codex version list.' }
     $versions = @([regex]::Matches($versionsMatch.Groups['versions'].Value, "'(?<version>[^']+)'") | ForEach-Object { $_.Groups['version'].Value })
-    Assert-True ($versions.Count -eq 20) 'The full-sweep scenario must preserve all 20 canonical versions.'
+    Assert-True ($versions.Count -eq 21) 'The full-sweep scenario must preserve all 20 canonical versions.'
 
     $gateBudgetMatch = [regex]::Match($canarySource, '\$gatesDeadline\s*=\s*\$gatesStartedAt\.AddMinutes\(\$\(if\s*\(\$Phase\s*-eq\s*''Shared''\)\s*\{\s*60\s*\}\s*else\s*\{\s*(?<minutes>\d+)\s*\}\s*\)\s*\)')
     if (-not $gateBudgetMatch.Success) { throw 'Cannot read the shared installer gate deadline.' }
@@ -236,12 +236,12 @@ try {
     Assert-True ($wholeLines -ccontains 'Windows installer cleanup: complete') 'The synthetic installer must reach cleanup before child exit.'
     . (Join-Path $PSScriptRoot '..\scripts\windows\canary-shared-shards.ps1')
     foreach ($count in @(1, 19, 20, 21)) {
-        $indices = @(foreach ($shard in 0..3) { Get-CanarySharedIndices $count $shard })
+        $indices = @(foreach ($shard in 0..4) { Get-CanarySharedIndices $count $shard })
         Assert-True ($indices.Count -eq $count) 'Every version must be assigned once.'
         Assert-True ((@($indices | Sort-Object) -join ',') -eq (@(0..($count - 1)) -join ',')) 'No version may be omitted or repeated.'
-        foreach ($shard in 0..3) {
+        foreach ($shard in 0..4) {
             $assigned = @(Get-CanarySharedIndices $count $shard)
-            Assert-True ($assigned.Count -le [Math]::Ceiling($count / 4.0)) 'Each shared fixture must remain bounded.'
+            Assert-True ($assigned.Count -le [Math]::Ceiling($count / 5.0)) 'Each shared fixture must remain bounded.'
             $sharedDeadline = $gateStartedAt.AddMinutes(60)
             $sharedExit = $gateStartedAt.AddMinutes($assigned.Count * $versionIntervalMinutes + 5)
             $shared = Invoke-WaitScenario -Start $gateStartedAt -GateStartedAt $gateStartedAt -Deadline $sharedDeadline -ExitAt $sharedExit -Lines @()
@@ -254,7 +254,7 @@ try {
             }
         }
     }
-    foreach ($shard in @(-1, 4)) {
+    foreach ($shard in @(-1, 5)) {
         $rejected = $false
         try { Get-CanarySharedIndices 19 $shard | Out-Null } catch { $rejected = $true }
         Assert-True $rejected 'Invalid shard must be rejected.'
