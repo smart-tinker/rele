@@ -65,16 +65,19 @@ test('release Desktop provenance pin rejects each changed attested field',()=>{
   assert.throws(()=>ciContract.assertDesktopProvenancePin(value),{code:'ERR_DESKTOP_PROVENANCE_MISMATCH'});
  }
 });
-test('Windows release bundle blocks absent or mismatched provenance before binding and leaves non-release bundles ungated',async()=>{
+test('Windows release bundle blocks absent or mismatched provenance before binding and leaves non-release bundles ungated',async t=>{
+ if(process.platform!=='win32') { t.skip('exercise the Windows bundle gate on the actual Windows runner'); return; }
  const root=await mkdtemp(path.join(tmpdir(),'rele-desktop-pin-'));
  const script=fileURLToPath(new URL('../scripts/ci.mjs',import.meta.url));
- const platform=process.platform==='win32'?'windows':'linux';
+ const platform='windows';
  const bundleVersion='0.1.1-rc.21';
  const releaseRoot=path.join(root,'release');
  const baseEnv={...process.env,GITHUB_REPOSITORY:'smart-tinker/rele',GITHUB_SHA:sha,GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,
-  GITHUB_REF:'refs/heads/main',RUNNER_OS:'Windows'};
- const invoke=(provenance,event='workflow_dispatch',release='true')=>{
-  const env={...baseEnv,GITHUB_EVENT_NAME:event,RELE_RELEASE:release};
+  GITHUB_REF:'refs/heads/main'};
+ const invoke=(provenance,event='workflow_dispatch',release='true',runner='Windows')=>{
+  const env={...baseEnv,GITHUB_EVENT_NAME:event};
+  if(release===undefined)delete env.RELE_RELEASE;else env.RELE_RELEASE=release;
+  if(runner===undefined)delete env.RUNNER_OS;else env.RUNNER_OS=runner;
   if(provenance===undefined)delete env.RELE_DESKTOP_PROVENANCE;else env.RELE_DESKTOP_PROVENANCE=provenance;
   return execFileSync(process.execPath,[script,'bundle'],{cwd:root,env,encoding:'utf8'});
  };
@@ -95,6 +98,18 @@ test('Windows release bundle blocks absent or mismatched provenance before bindi
    assert.throws(()=>invoke(value),error=>error.status===1&&String(error.stderr).includes(marker));
    assert.deepEqual((await readdir(root)).sort(),['package.json','release'],'A blocked release must fail before creating ci-bundle.');
   }
+  const blockedMissingFlags=[];
+  for(const [label,release,runner,marker] of [
+   ['missing RELE_RELEASE',undefined,'Windows','Windows release bundle requires RELE_RELEASE=true'],
+   ['missing RUNNER_OS','true',undefined,'Windows release bundle requires RUNNER_OS=Windows'],
+  ]) {
+   let error;
+   try { invoke(JSON.stringify(pinnedDesktopProvenance),'workflow_dispatch',release,runner); } catch (caught) { error=caught; }
+   const noBundle=!(await readdir(root)).includes('ci-bundle');
+   if(error?.status===1&&String(error.stderr).includes(marker)&&noBundle)blockedMissingFlags.push(label);
+   await rm(path.join(root,'ci-bundle'),{recursive:true,force:true});
+  }
+  assert.deepEqual(blockedMissingFlags,['missing RELE_RELEASE','missing RUNNER_OS'],'Missing release context must not skip the Windows pin gate.');
   invoke(JSON.stringify(pinnedDesktopProvenance));
   const evidence=JSON.parse(await readFile(path.join(root,'ci-bundle','evidence.json'),'utf8'));
   assert.equal(evidence.platform,platform);

@@ -71,7 +71,10 @@ try {
     $reportPath = Join-Path $provenanceRoot 'desktop-package-inventory.json'
     $outputPath = Join-Path $provenanceRoot 'github-output.txt'
     [IO.File]::WriteAllText($packagePath, 'synthetic signed package bytes')
-    [IO.File]::WriteAllText($reportPath, ((New-ProvenanceFixture) | ConvertTo-Json -Depth 6))
+    $probeReport = New-ProvenanceFixture
+    $probeReport.backendExecuted = $false
+    $probeReport.backendExitCode = 0
+    [IO.File]::WriteAllText($reportPath, ($probeReport | ConvertTo-Json -Depth 6))
     [IO.File]::WriteAllText($outputPath, '')
     $env:RUNNER_TEMP = $provenanceRoot
     $env:GITHUB_OUTPUT = $outputPath
