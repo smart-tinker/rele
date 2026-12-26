@@ -44,6 +44,13 @@ class WorkflowContract(unittest.TestCase):
   upload=next(step for step in builder['steps'] if step.get('run')=='node scripts/ci.mjs upload')
   self.assertEqual(upload['env']['RELEASE_ID'],'${{ inputs.release_id }}')
   self.assertIn('inputs.release',upload['if'])
+ def test_windows_shared_sweep_assigns_all_five_shards_with_four_workers(self):
+  build=workflow('verify.yml');sweep=build['jobs']['windows_sweep']
+  self.assertEqual(sweep['strategy']['matrix']['shard'],[0,1,2,3,4])
+  self.assertEqual(sweep['strategy']['max-parallel'],4)
+  source=(ROOT/'scripts/windows/canary-shared-shards.ps1').read_text()
+  self.assertIn('$Shard -ge 5',source)
+  self.assertIn('$i % 5 -eq $Shard',source)
  def test_full_native_goal_gate_uses_the_installed_contract_version(self):
   build=workflow('verify.yml');steps=build['jobs']['verify']['steps']
   ids=[step.get('id') for step in steps]
