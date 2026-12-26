@@ -138,7 +138,7 @@ jobs:
         run: |
           . ./scripts/windows/ci-desktop-subcommand.ps1
           $desktopRoot = Join-Path $env:RUNNER_TEMP 'desktop-native-gate'
-          $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath (Join-Path $desktopRoot 'desktop-package-inventory.json') -Command {
+          $exitCode = Invoke-ReleCiDesktopSubcommand -Subcommand 'desktop-package-probe' -ReportPath (Join-Path $desktopRoot 'desktop-package-inventory.json') -PackagePath (Join-Path $desktopRoot 'downloads/ChatGPT-x64.msix') -Command {
             & ./scripts/windows/probe-desktop-package.ps1 -OutputDirectory $desktopRoot -PrepareNativeGate
           }
           if ($exitCode -ne 0) { exit $exitCode }
