@@ -62,7 +62,7 @@ test('does not retry permanent HTTP 4xx responses', async () => {
 
   await assert.rejects(
     downloadNodeLicense({ fetchImpl, url, expectedSha256: licenseSha256 }),
-    /Node license download failed: HTTP 404\\./u,
+    error => error.message === 'Node license download failed: HTTP 404.',
   );
   assert.equal(calls, 1);
 });
